@@ -82,6 +82,26 @@
     return out;
   }
 
+  function pageProductId(baseUrl) {
+    try {
+      const m = cleanPath(new URL(baseUrl).pathname).match(/\/products?\/(\d+)/i);
+      return m ? m[1] : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function productIdFromNode(d) {
+    const ids = [];
+    if (d.sku != null) ids.push(String(d.sku));
+    if (d.productID != null) ids.push(String(d.productID));
+    for (const u of productUrls(d)) {
+      const m = String(u).match(/\/products?\/(\d+)/i);
+      if (m) ids.push(m[1]);
+    }
+    return ids;
+  }
+
   // Выбирает ноду, относящуюся именно к этой странице: SPA-магазины часто
   // кладут в серверный HTML разметку чужого товара («товар дня» и т.п.).
   function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
@@ -100,6 +120,12 @@
         return false;
       }
     };
+    const pid = pageProductId(baseUrl);
+    if (pid) {
+      for (const p of prods) {
+        if (productIdFromNode(p.d).indexOf(pid) !== -1) return p;
+      }
+    }
     // 1) у ноды указан url именно этой страницы
     for (const p of prods) {
       if (productUrls(p.d).some(matchesPage)) return p;
@@ -112,10 +138,11 @@
         if (name && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return p;
       }
     }
-    // 3) ноды без url считаем «своими»; ноды с чужим url отбрасываем
-    for (const p of prods) {
-      if (productUrls(p.d).length === 0) return p;
-    }
+    // 3) без url — только если такая нода одна; иначе чужой каталог
+    const noUrl = prods.filter(function (p) {
+      return productUrls(p.d).length === 0;
+    });
+    if (noUrl.length === 1) return noUrl[0];
     return null;
   }
 
@@ -187,6 +214,7 @@
     let fallback = null;
     let withPrice = 0;
     for (const scope of scopes) {
+      if (badSection(scope)) continue;
       const priceEl = scope.querySelector('[itemprop="price"]');
       if (!priceEl) continue;
       const found = priceFromElement(priceEl);
@@ -243,6 +271,7 @@
       if (/sale|activity|discount|actual|final|current/.test(path)) score += 2;
       if (/min/.test(path)) score += 1;
       if (/old|origin|market|list|cross|max|full/.test(path)) score -= 2;
+      if (/week|catalog|carousel|listing|block|related|similar|recommend|upsell|hover|grid/.test(path)) score -= 6;
       if (!best || score > best.score || (score === best.score && value < best.value)) {
         best = { score: score, value: value, currency: currency };
       }
@@ -319,16 +348,76 @@
       const tag = node.localName;
       if (tag === "nav" || tag === "footer" || tag === "header" || tag === "aside") return true;
       const cls = ((node.getAttribute("class") || "") + " " + (node.id || "")).toLowerCase();
-      if (/related|similar|recommend|also-|alsobuy|upsell|cross-sell|carousel|slider|footer|header|menu|basket|cart|review|comment|history/.test(cls)) return true;
+      if (/related|similar|recommend|also-|alsobuy|upsell|cross-sell|carousel|slider|footer|header|menu|basket|cart|review|comment|history|product-block|products-week|week|discount-catalog|catalog__item|listing|grid-item|quick-view|__hover/.test(cls)) return true;
       node = node.parentElement;
     }
     return false;
+  }
+
+  function mainProductRoot() {
+    const h1 = document.querySelector("h1");
+    const selectors = [
+      ".full-product",
+      "[class*='full-product__content']",
+      "[class*='product-page']",
+      "[class*='product-detail']",
+      "[class*='pdp']"
+    ];
+    if (h1) {
+      for (let i = 0; i < selectors.length; i++) {
+        const r = h1.closest(selectors[i]);
+        if (r) return r;
+      }
+      let node = h1.parentElement;
+      for (let i = 0; node && i < 10; i++) {
+        const cls = ((node.getAttribute("class") || "") + " " + (node.id || "")).toLowerCase();
+        if (/full-product|product-page|product-detail|pdp|product-info|product-card-main/.test(cls)) return node;
+        node = node.parentElement;
+      }
+    }
+    for (let i = 0; i < selectors.length; i++) {
+      const el = document.querySelector(selectors[i]);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function mainAreaProduct() {
+    const root = mainProductRoot();
+    if (!root) return null;
+    const blocks = root.querySelectorAll(
+      '[itemprop="price"], [class*="price" i], [class*="cost" i], [class*="descr" i], [class*="amount" i]'
+    );
+    let best = null;
+    for (const el of blocks) {
+      if (badSection(el)) continue;
+      const found = priceFromText(textWithSiblings(el));
+      if (!found || !found.currency) continue;
+      let score = 24;
+      try {
+        score += parseFloat(getComputedStyle(el).fontSize) || 0;
+      } catch (e) {
+        /* стили недоступны */
+      }
+      if (/old|origin|was|strike|prev|cross/i.test(el.getAttribute("class") || "")) score -= 15;
+      if (el.closest("s, del, strike")) score -= 15;
+      if (!best || score > best.score) best = { score: score, found: found };
+    }
+    if (best) {
+      return { price: best.found.price, currency: best.found.currency, title: pageTitle() };
+    }
+    const fromRoot = priceFromText(root.textContent);
+    if (fromRoot && fromRoot.currency) {
+      return { price: fromRoot.price, currency: fromRoot.currency, title: pageTitle() };
+    }
+    return null;
   }
 
   function domProduct() {
     const h1 = document.querySelector("h1");
     if (!h1 && !hardShop()) return null; // без заголовка страница вряд ли товарная
     const h1Top = h1 ? h1.getBoundingClientRect().top + window.scrollY : 0;
+    const mainRoot = mainProductRoot();
     const els = document.querySelectorAll('[itemprop="price"], [class*="rice"], [class*="cost" i], [class*="amount" i]');
     let best = null;
     for (const el of els) {
@@ -339,6 +428,7 @@
       if (!found || !found.currency) continue; // без символа валюты не верим
       if (badSection(el)) continue;
       let score = 12;
+      if (mainRoot && mainRoot.contains(el)) score += 20;
       try {
         score = parseFloat(getComputedStyle(el).fontSize) || 12;
       } catch (e) {
@@ -368,7 +458,7 @@
     if (sym === "₽" || sym.indexOf("руб") === 0) return "RUB";
     if (sym.indexOf("$") !== -1) return "USD";
     if (sym === "€") return "EUR";
-    if (sym === "₸") return "KZT";
+    if (sym === "₸" || /^тг/i.test(sym) || /^tenge/i.test(sym)) return "KZT";
     if (sym === "₴") return "UAH";
     if (sym === "¥") return "CNY";
     if (sym === "Kč") return "CZK";
@@ -406,7 +496,7 @@
   function priceFromText(txt) {
     const s = normalizePriceText(txt);
     if (!s) return null;
-    const symRe = "(?:₽|руб\\.?|US ?\\$|\\$|€|₸|₴|¥|Kč|zł)";
+    const symRe = "(?:₽|руб\\.?|US ?\\$|\\$|€|₸|тг\\.?|tenge|₴|¥|Kč|zł)";
     const best = { score: -999, price: null, currency: null };
     const curInText = (function () {
       const cm = s.match(new RegExp(symRe));
@@ -415,7 +505,9 @@
 
     function consider(price, currency, score, index) {
       if (price == null || price <= 0) return;
-      const total = score - index / 200;
+      const before = s.slice(Math.max(0, index - 10), index).toLowerCase();
+      if (/old|was|strike|del|cross|origin|prev/.test(before)) score -= 15;
+      const total = score + index / 25 - index / 400;
       if (total > best.score) {
         best.score = total;
         best.price = price;
@@ -481,7 +573,7 @@
         prev = prev.previousElementSibling;
         continue;
       }
-      if (/^\d{1,3}$/.test(pt) || (/^[\d\s,.-]+$/.test(pt) && pt.length <= 10 && !/(?:Kč|€|₽|руб|\$)/.test(pt))) {
+      if (/^\d{1,3}$/.test(pt) || (/^[\d\s,.-]+$/.test(pt) && pt.length <= 10 && !/(?:Kč|€|₽|руб|\$|тг|₸)/i.test(pt))) {
         txt = pt + " " + txt;
         prev = prev.previousElementSibling;
       } else {
@@ -687,7 +779,14 @@
 
   // Слои перебираются по очереди — от самых надёжных к эвристикам.
   function findProduct() {
-    return fromJsonLd() || microdataProduct() || metaProduct() || stateProduct() || domProduct();
+    return (
+      fromJsonLd() ||
+      microdataProduct() ||
+      metaProduct() ||
+      mainAreaProduct() ||
+      domProduct() ||
+      stateProduct()
+    );
   }
 
   function removeWidget() {

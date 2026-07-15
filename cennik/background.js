@@ -190,6 +190,26 @@ function productUrls(d) {
   return out;
 }
 
+function pageProductId(baseUrl) {
+  try {
+    const m = cleanPath(new URL(baseUrl).pathname).match(/\/products?\/(\d+)/i);
+    return m ? m[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function productIdFromNode(d) {
+  const ids = [];
+  if (d.sku != null) ids.push(String(d.sku));
+  if (d.productID != null) ids.push(String(d.productID));
+  for (const u of productUrls(d)) {
+    const m = String(u).match(/\/products?\/(\d+)/i);
+    if (m) ids.push(m[1]);
+  }
+  return ids;
+}
+
 // Выбирает ноду, относящуюся именно к этой странице: SPA-магазины часто
 // кладут в серверный HTML разметку чужого товара («товар дня» и т.п.).
 function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
@@ -208,6 +228,12 @@ function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
       return false;
     }
   };
+  const pid = pageProductId(baseUrl);
+  if (pid) {
+    for (const p of prods) {
+      if (productIdFromNode(p.d).indexOf(pid) !== -1) return p;
+    }
+  }
   // 1) у ноды указан url именно этой страницы
   for (const p of prods) {
     if (productUrls(p.d).some(matchesPage)) return p;
@@ -220,10 +246,11 @@ function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
       if (name && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return p;
     }
   }
-  // 3) ноды без url считаем «своими»; ноды с чужим url отбрасываем
-  for (const p of prods) {
-    if (productUrls(p.d).length === 0) return p;
-  }
+  // 3) без url — только если такая нода одна
+  const noUrl = prods.filter(function (p) {
+    return productUrls(p.d).length === 0;
+  });
+  if (noUrl.length === 1) return noUrl[0];
   return null;
 }
 
@@ -291,6 +318,7 @@ function scanState(rootObj, fallbackTitle) {
     if (/sale|activity|discount|actual|final|current/.test(path)) score += 2;
     if (/min/.test(path)) score += 1;
     if (/old|origin|market|list|cross|max|full/.test(path)) score -= 2;
+    if (/week|catalog|carousel|listing|block|related|similar|recommend|upsell|hover|grid/.test(path)) score -= 6;
     if (!best || score > best.score || (score === best.score && value < best.value)) {
       best = { score: score, value: value, currency: currency };
     }
@@ -484,7 +512,7 @@ function symToCur(sym) {
   if (sym === "₽" || sym.indexOf("руб") === 0) return "RUB";
   if (sym.indexOf("$") !== -1) return "USD";
   if (sym === "€") return "EUR";
-  if (sym === "₸") return "KZT";
+  if (sym === "₸" || /^тг/i.test(sym) || /^tenge/i.test(sym)) return "KZT";
   if (sym === "₴") return "UAH";
   if (sym === "¥") return "CNY";
   if (sym === "Kč") return "CZK";
@@ -523,7 +551,7 @@ function currencyNear(el) {
 function priceFromText(txt) {
   const s = normalizePriceText(txt);
   if (!s) return null;
-  const symRe = "(?:₽|руб\\.?|US ?\\$|\\$|€|₸|₴|¥|Kč|zł)";
+  const symRe = "(?:₽|руб\\.?|US ?\\$|\\$|€|₸|тг\\.?|tenge|₴|¥|Kč|zł)";
   const best = { score: -999, price: null, currency: null };
   const curInText = (function () {
     const cm = s.match(new RegExp(symRe));
@@ -532,7 +560,9 @@ function priceFromText(txt) {
 
   function consider(price, currency, score, index) {
     if (price == null || price <= 0) return;
-    const total = score - index / 200;
+    const before = s.slice(Math.max(0, index - 10), index).toLowerCase();
+    if (/old|was|strike|del|cross|origin|prev/.test(before)) score -= 15;
+    const total = score + index / 25 - index / 400;
     if (total > best.score) {
       best.score = total;
       best.price = price;
@@ -595,7 +625,7 @@ function textWithSiblings(el) {
       prev = prev.previousElementSibling;
       continue;
     }
-    if (/^\d{1,3}$/.test(pt) || (/^[\d\s,.-]+$/.test(pt) && pt.length <= 10 && !/(?:Kč|€|₽|руб|\$)/.test(pt))) {
+    if (/^\d{1,3}$/.test(pt) || (/^[\d\s,.-]+$/.test(pt) && pt.length <= 10 && !/(?:Kč|€|₽|руб|\$|тг|₸)/i.test(pt))) {
       txt = pt + " " + txt;
       prev = prev.previousElementSibling;
     } else {
