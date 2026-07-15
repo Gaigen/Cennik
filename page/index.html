@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Ценник — товары</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<div id="app">
+
+  <aside id="sidebar">
+    <div class="side-head">
+      <svg viewBox="0 0 26 26" fill="none" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="#2783DE"/><path d="M7 15.5 11 11l3 3 5-6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Ценник</span>
+    </div>
+    <nav id="folders"></nav>
+    <div class="side-new">
+      <input id="new-folder" type="text" placeholder="Новая папка" maxlength="40">
+      <button id="btn-add-folder" title="Создать папку" aria-label="Создать папку">+</button>
+    </div>
+    <div class="side-foot"><span id="version"></span></div>
+  </aside>
+
+  <main id="main">
+    <div id="toolbar">
+      <input id="search" type="search" placeholder="Поиск по названию или магазину" aria-label="Поиск">
+      <select id="sort" aria-label="Сортировка">
+        <option value="added-desc">Сначала новые</option>
+        <option value="added-asc">Сначала старые</option>
+        <option value="title">По названию</option>
+        <option value="price-asc">Цена: по возрастанию</option>
+        <option value="price-desc">Цена: по убыванию</option>
+        <option value="change-asc">Сильнее подешевели</option>
+        <option value="change-desc">Сильнее подорожали</option>
+      </select>
+      <select id="store" aria-label="Магазин"></select>
+      <button id="btn-check" class="primary">Проверить все</button>
+    </div>
+    <div id="list"></div>
+    <div id="empty" hidden>
+      <p><b>Здесь пока пусто</b></p>
+      <p class="muted">Добавляй товары через попап расширения или кнопку «Следить за ценой» на странице товара — здесь они появятся сами, без перезагрузки.</p>
+    </div>
+  </main>
+
+  <aside id="detail" hidden>
+    <div class="d-head">
+      <button class="icon-btn" id="d-refresh" title="Проверить цену сейчас" aria-label="Проверить цену сейчас">
+        <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M14 8.5a5.5 5.5 0 1 1-1.6-3.9M14 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="icon-btn" id="d-close" title="Закрыть" aria-label="Закрыть">
+        <svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M3 3l9 9M12 3l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <a id="d-title" target="_blank" rel="noopener"></a>
+    <div id="d-store" class="muted"></div>
+    <div class="d-price-row">
+      <span id="d-price"></span>
+      <span id="d-change" class="badge" hidden></span>
+    </div>
+    <canvas id="d-chart"></canvas>
+    <div id="d-note" class="muted"></div>
+    <div class="d-grid">
+      <label>Желаемая цена
+        <input id="d-target" type="text" inputmode="decimal" placeholder="например 1990">
+      </label>
+      <label>Папка
+        <select id="d-folder"></select>
+      </label>
+    </div>
+    <div class="d-stats" id="d-stats"></div>
+    <div class="d-actions">
+      <button id="d-save" class="primary">Сохранить</button>
+      <button id="d-delete" class="danger">Удалить</button>
+    </div>
+  </aside>
+
+</div>
+<script src="page.js"></script>
+</body>
+</html>

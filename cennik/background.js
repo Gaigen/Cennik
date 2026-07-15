@@ -17,6 +17,8 @@ const DEFAULTS = {
 };
 
 const ALARM = "cennik-check";
+const CHECK_TIMEOUT_MS = 20000;
+let checkPromise = null;
 const notifUrls = new Map();
 
 // ---------- storage ----------
@@ -33,8 +35,18 @@ function saveItems(items) {
   return browser.storage.local.set({ items });
 }
 
-function fmt(p) {
-  return new Intl.NumberFormat("ru-RU").format(p) + " ₽";
+function fmt(p, cur) {
+  const c = cur || "RUB";
+  try {
+    return new Intl.NumberFormat("ru-RU", {
+      style: "currency",
+      currency: c,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2
+    }).format(p);
+  } catch (e) {
+    return new Intl.NumberFormat("ru-RU").format(p) + " " + c;
+  }
 }
 
 // ---------- Wildberries ----------
@@ -129,20 +141,23 @@ async function fetchOzon(pid) {
 function parseNum(v) {
   if (v == null) return null;
   const n = parseFloat(String(v).replace(/[\s ]/g, "").replace(",", "."));
-  return isFinite(n) && n > 0 ? Math.round(n) : null;
+  return isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
 }
 
-function offerPrice(offers) {
+function offerInfo(offers) {
   const list = Array.isArray(offers) ? offers : [offers];
   for (const o of list) {
     if (!o || typeof o !== "object") continue;
+    const ps = Array.isArray(o.priceSpecification) ? o.priceSpecification[0] : o.priceSpecification;
     let p = parseNum(o.price);
     if (p == null) p = parseNum(o.lowPrice);
-    if (p == null && o.priceSpecification) {
-      const ps = Array.isArray(o.priceSpecification) ? o.priceSpecification[0] : o.priceSpecification;
-      if (ps) p = parseNum(ps.price);
+    if (p == null && ps) p = parseNum(ps.price);
+    if (p != null) {
+      let cur = o.priceCurrency || (ps && ps.priceCurrency) || null;
+      if (cur) cur = String(cur).toUpperCase();
+      if (cur === "RUR") cur = "RUB";
+      return { price: p, currency: cur };
     }
-    if (p != null) return p;
   }
   return null;
 }
@@ -152,7 +167,66 @@ function isProductNode(d) {
   return t === "Product" || (Array.isArray(t) && t.indexOf("Product") !== -1);
 }
 
-function productFromDoc(doc) {
+function normTitle(s) {
+  return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function cleanPath(p) {
+  return p !== "/" ? p.replace(/\/+$/, "") : p;
+}
+
+function productUrls(d) {
+  const out = [];
+  const push = function (u) {
+    if (typeof u === "string" && u) out.push(u);
+  };
+  push(d.url);
+  push(d["@id"]);
+  const offers = Array.isArray(d.offers) ? d.offers : [d.offers];
+  for (const o of offers) {
+    if (o && typeof o === "object") push(o.url);
+  }
+  return out;
+}
+
+// Выбирает ноду, относящуюся именно к этой странице: SPA-магазины часто
+// кладут в серверный HTML разметку чужого товара («товар дня» и т.п.).
+function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
+  const prods = [];
+  for (const d of candidates) {
+    if (!isProductNode(d) || d.offers == null) continue;
+    const offer = offerInfo(d.offers);
+    if (!offer) continue;
+    prods.push({ d: d, offer: offer });
+  }
+  if (!prods.length) return null;
+  const matchesPage = function (u) {
+    try {
+      return pagePaths.indexOf(cleanPath(new URL(u, baseUrl).pathname)) !== -1;
+    } catch (e) {
+      return false;
+    }
+  };
+  // 1) у ноды указан url именно этой страницы
+  for (const p of prods) {
+    if (productUrls(p.d).some(matchesPage)) return p;
+  }
+  // 2) имя ноды совпадает с заголовком страницы
+  const hint = normTitle(titleHint);
+  if (hint) {
+    for (const p of prods) {
+      const name = normTitle(p.d.name);
+      if (name && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return p;
+    }
+  }
+  // 3) ноды без url считаем «своими»; ноды с чужим url отбрасываем
+  for (const p of prods) {
+    if (productUrls(p.d).length === 0) return p;
+  }
+  return null;
+}
+
+function productFromDoc(doc, pageUrl) {
   const candidates = [];
   const collect = function (x) {
     if (Array.isArray(x)) x.forEach(collect);
@@ -169,25 +243,47 @@ function productFromDoc(doc) {
       /* битый JSON — пропускаем */
     }
   }
-  for (const d of candidates) {
-    if (!isProductNode(d) || d.offers == null) continue;
-    const price = offerPrice(d.offers);
-    if (price == null) continue;
-    let title = d.name ? String(d.name) : null;
-    if (!title) {
-      const og = doc.querySelector('meta[property="og:title"]');
-      title = (og && og.getAttribute("content")) || (doc.title || "").trim() || null;
-    }
-    return { price: price, title: title };
+  const pagePaths = [];
+  try {
+    pagePaths.push(cleanPath(new URL(pageUrl).pathname));
+  } catch (e) {
+    /* некорректный url — сверяем только canonical */
   }
-  return null;
+  const canonical = doc.querySelector('link[rel="canonical"]');
+  if (canonical) {
+    const href = canonical.getAttribute("href");
+    if (href) {
+      try {
+        pagePaths.push(cleanPath(new URL(href, pageUrl).pathname));
+      } catch (e) {
+        /* кривой canonical — игнорируем */
+      }
+    }
+  }
+  const og = doc.querySelector('meta[property="og:title"]');
+  const h1 = doc.querySelector("h1");
+  const titleHint = (og && og.getAttribute("content")) || (h1 && h1.textContent) || "";
+  const picked = pickProduct(candidates, pageUrl, pagePaths, titleHint);
+  if (!picked) return null;
+  let title = picked.d.name ? String(picked.d.name) : null;
+  if (!title) {
+    title = (og && og.getAttribute("content")) || (doc.title || "").trim() || null;
+  }
+  return { price: picked.offer.price, currency: picked.offer.currency, title: title };
 }
 
 function normalizeWebUrl(raw) {
   const u = new URL(raw);
   let out = u.origin + u.pathname;
   if (u.pathname !== "/") out = out.replace(/\/+$/, "");
-  return out;
+  const params = new URLSearchParams(u.search);
+  const drop = [];
+  params.forEach(function (v, k) {
+    if (/^utm_/i.test(k) || /^(fbclid|gclid|yclid|ysclid|_openstat)$/i.test(k)) drop.push(k);
+  });
+  for (const k of drop) params.delete(k);
+  const q = params.toString();
+  return q ? out + "?" + q : out;
 }
 
 // Скачиваем HTML страницы товара с куками пользователя
@@ -200,7 +296,7 @@ async function fetchGeneric(url) {
   if (!res.ok) throw new Error("HTTP " + res.status);
   const html = await res.text();
   const doc = new DOMParser().parseFromString(html, "text/html");
-  return productFromDoc(doc);
+  return productFromDoc(doc, url);
 }
 
 function fetchInfo(item) {
@@ -286,51 +382,99 @@ async function tgDetect(token) {
 
 // ---------- проверка цен ----------
 
-async function checkAll() {
-  const { items, settings } = await getAll();
-  let changed = 0;
-  let errors = 0;
-  for (const item of items) {
-    try {
-      const info = await fetchInfo(item);
-      if (!info || info.price == null) {
-        errors++;
-        continue;
-      }
-      const prev = item.lastPrice;
-      if (info.price !== prev) {
-        item.lastPrice = info.price;
-        item.history.push({ t: Date.now(), p: info.price });
-        if (item.history.length > 500) item.history = item.history.slice(-500);
-        changed++;
-        const dropped = prev != null && info.price < prev;
-        const targetHit =
-          item.target != null &&
-          info.price <= item.target &&
-          (prev == null || prev > item.target);
-        if (targetHit) {
-          await notifyAll(
-            settings,
-            "🎯 Цель достигнута: " + fmt(info.price),
-            item.title + "\nЦель была " + fmt(item.target),
-            item.url
-          );
-        } else if (dropped && settings.notifyOnDrop) {
-          await notifyAll(
-            settings,
-            "📉 Цена упала: " + fmt(prev) + " → " + fmt(info.price),
-            item.title,
-            item.url
-          );
-        }
-      }
-      item.lastChecked = Date.now();
-    } catch (e) {
-      errors++;
-    }
+function withTimeout(promise, ms) {
+  return new Promise(function (resolve, reject) {
+    const t = setTimeout(function () {
+      reject(new Error("Таймаут запроса"));
+    }, ms);
+    promise.then(
+      function (v) { clearTimeout(t); resolve(v); },
+      function (e) { clearTimeout(t); reject(e); }
+    );
+  });
+}
+
+// Проверяет один товар. Мутирует item, сохранение — на вызывающем.
+async function checkItem(item, settings) {
+  const info = await withTimeout(fetchInfo(item), CHECK_TIMEOUT_MS);
+  if (!info || info.price == null) throw new Error("Цена не пришла");
+  const prev = item.lastPrice;
+  if (info.currency && info.currency !== item.currency) item.currency = info.currency;
+  item.lastChecked = Date.now();
+  if (info.price === prev) return "same";
+  item.lastPrice = info.price;
+  item.history.push({ t: Date.now(), p: info.price });
+  if (item.history.length > 500) item.history = item.history.slice(-500);
+  const dropped = prev != null && info.price < prev;
+  const targetHit =
+    item.target != null &&
+    info.price <= item.target &&
+    (prev == null || prev > item.target);
+  // Про эту цену уже уведомляли (цена «мигает» туда-сюда) — молчим.
+  const alreadyNotified = item.notifiedPrice != null && item.notifiedPrice === info.price;
+  if (targetHit && !alreadyNotified) {
+    item.notifiedPrice = info.price;
+    await notifyAll(
+      settings,
+      "🎯 Цель достигнута: " + fmt(info.price, item.currency),
+      item.title + "\nЦель была " + fmt(item.target, item.currency),
+      item.url
+    );
+  } else if (dropped && settings.notifyOnDrop && !alreadyNotified) {
+    item.notifiedPrice = info.price;
+    await notifyAll(
+      settings,
+      "📉 Цена упала: " + fmt(prev, item.currency) + " → " + fmt(info.price, item.currency),
+      item.title,
+      item.url
+    );
   }
-  await saveItems(items);
-  return { checked: items.length, changed: changed, errors: errors };
+  return "changed";
+}
+
+// Все товары проверяются параллельно; повторный вызов во время
+// уже идущей проверки просто ждёт её результат — без дублей.
+function checkAll() {
+  if (checkPromise) return checkPromise;
+  checkPromise = (async function () {
+    const { items, settings } = await getAll();
+    let changed = 0;
+    let errors = 0;
+    await Promise.all(
+      items.map(function (item) {
+        return checkItem(item, settings).then(
+          function (r) {
+            if (r === "changed") changed++;
+          },
+          function () {
+            errors++;
+          }
+        );
+      })
+    );
+    await saveItems(items);
+    return { checked: items.length, changed: changed, errors: errors };
+  })();
+  return checkPromise.finally(function () {
+    checkPromise = null;
+  });
+}
+
+async function checkOne(id) {
+  if (checkPromise) await checkPromise.catch(function () {});
+  const { items, settings } = await getAll();
+  const item = items.find(function (x) {
+    return x.id === id;
+  });
+  if (!item) return { ok: false, error: "Товар не найден" };
+  try {
+    await checkItem(item, settings);
+    await saveItems(items);
+    return { ok: true, item: item };
+  } catch (e) {
+    await saveItems(items);
+    return { ok: false, error: "Магазин не ответил или цены нет в разметке" };
+  }
 }
 
 // ---------- добавление товара ----------
@@ -363,6 +507,7 @@ async function addItem(msg) {
 
   let price = msg.priceHint != null ? msg.priceHint : null;
   let title = msg.titleHint || (source === "web" ? url : "Товар " + pid);
+  let currency = msg.currencyHint || null;
   try {
     const info =
       source === "web"
@@ -373,6 +518,7 @@ async function addItem(msg) {
     if (info) {
       if (info.price != null) price = info.price;
       if (info.title) title = info.title;
+      if (info.currency) currency = info.currency;
     }
   } catch (e) {
     /* нет сети или API лёг — берём данные со страницы */
@@ -391,6 +537,7 @@ async function addItem(msg) {
     source: source,
     url: url,
     title: title,
+    currency: currency || "RUB",
     target: null,
     added: Date.now(),
     lastChecked: Date.now(),
@@ -432,6 +579,8 @@ browser.runtime.onMessage.addListener((msg) => {
       return addItem(msg);
     case "checkNow":
       return checkAll();
+    case "checkOne":
+      return checkOne(msg.id);
     case "reschedule":
       return setupAlarm();
     case "tgDetect":

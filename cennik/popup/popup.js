@@ -25,8 +25,29 @@ function el(tag, cls, text) {
   return n;
 }
 
-function fmt(p) {
-  return new Intl.NumberFormat("ru-RU").format(p) + " \u20bd";
+function fmt(p, cur) {
+  const c = cur || "RUB";
+  try {
+    return new Intl.NumberFormat("ru-RU", {
+      style: "currency",
+      currency: c,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2
+    }).format(p);
+  } catch (e) {
+    return new Intl.NumberFormat("ru-RU").format(p) + " " + c;
+  }
+}
+
+function curSymbol(cur) {
+  const c = cur || "RUB";
+  try {
+    const parts = new Intl.NumberFormat("ru-RU", { style: "currency", currency: c }).formatToParts(0);
+    const part = parts.find((x) => x.type === "currency");
+    return part ? part.value : c;
+  } catch (e) {
+    return c;
+  }
 }
 
 function storeName(item) {
@@ -197,12 +218,12 @@ function renderMain() {
     const meta = el("div", "item-meta");
     meta.appendChild(el("span", "chip", storeName(item)));
     if (item.target != null) {
-      meta.appendChild(el("span", "goal", "цель " + fmt(item.target)));
+      meta.appendChild(el("span", "goal", "цель " + fmt(item.target, item.currency)));
     }
     mid.appendChild(meta);
 
     const right = el("div", "item-right");
-    right.appendChild(el("span", "price", fmt(item.lastPrice)));
+    right.appendChild(el("span", "price", fmt(item.lastPrice, item.currency)));
     const d = deltaPct(item);
     const cls = d < -0.5 ? "down" : d > 0.5 ? "up" : "flat";
     const sign = d > 0 ? "+" : "\u2212";
@@ -252,7 +273,8 @@ function openDetail(id) {
     item.source === "wb" ? "Wildberries" : item.source === "ozon" ? "Ozon" : storeName(item);
   $("#d-added").textContent =
     "добавлен " + new Date(item.added).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
-  $("#d-price").textContent = fmt(item.lastPrice);
+  $("#d-price").textContent = fmt(item.lastPrice, item.currency);
+  $("#d-target-cur").textContent = curSymbol(item.currency);
 
   const d = deltaPct(item);
   const dl = $("#d-delta");
@@ -269,9 +291,10 @@ function openDetail(id) {
   const vals = h.map((x) => x.p);
   $("#d-chart-note").textContent = h.length + " замеров";
   if (vals.length) {
-    $("#d-min").textContent = fmt(Math.min.apply(null, vals));
-    $("#d-max").textContent = fmt(Math.max.apply(null, vals));
-    $("#d-avg").textContent = fmt(Math.round(vals.reduce((a, b) => a + b, 0) / vals.length));
+    $("#d-min").textContent = fmt(Math.min.apply(null, vals), item.currency);
+    $("#d-max").textContent = fmt(Math.max.apply(null, vals), item.currency);
+    const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    $("#d-avg").textContent = fmt(Math.round(avg * 100) / 100, item.currency);
   }
 
   const verdict = honesty(item);
@@ -303,7 +326,7 @@ function renderTargetBar(item) {
   note.hidden = false;
   if (cur <= target) {
     $("#d-bar").style.width = "100%";
-    note.textContent = "Цель достигнута! Сейчас " + fmt(cur) + " при цели " + fmt(target);
+    note.textContent = "Цель достигнута! Сейчас " + fmt(cur, item.currency) + " при цели " + fmt(target, item.currency);
     return;
   }
   let progress = 0;
@@ -311,7 +334,7 @@ function renderTargetBar(item) {
     progress = Math.max(0, Math.min(1, (start - cur) / (start - target)));
   }
   $("#d-bar").style.width = Math.round(progress * 100) + "%";
-  note.textContent = "Осталось " + fmt(cur - target) + " до цели — придёт уведомление";
+  note.textContent = "Осталось " + fmt(Math.round((cur - target) * 100) / 100, item.currency) + " до цели — придёт уведомление";
 }
 
 // ---------- настройки ----------
@@ -374,12 +397,37 @@ async function init() {
 
   $("#btn-refresh").addEventListener("click", async function () {
     const b = $("#btn-refresh");
+    if (b.classList.contains("spin")) return;
     b.classList.add("spin");
     try {
       await browser.runtime.sendMessage({ type: "checkNow" });
       await load();
     } finally {
       b.classList.remove("spin");
+    }
+  });
+
+  $("#btn-page").addEventListener("click", function () {
+    browser.tabs.create({ url: browser.runtime.getURL("page/index.html") });
+    window.close();
+  });
+
+  $("#d-refresh").addEventListener("click", async function () {
+    const b = $("#d-refresh");
+    if (!currentId || b.classList.contains("spin")) return;
+    b.classList.add("spin");
+    let res = null;
+    try {
+      res = await browser.runtime
+        .sendMessage({ type: "checkOne", id: currentId })
+        .catch(function () { return null; });
+      await load();
+      if (currentId) openDetail(currentId);
+    } finally {
+      b.classList.remove("spin");
+    }
+    if (!res || !res.ok) {
+      $("#d-chart-note").textContent = (res && res.error) || "не удалось обновить";
     }
   });
 
@@ -417,8 +465,9 @@ async function init() {
   $("#d-target-save").addEventListener("click", async function () {
     const item = items.find((x) => x.id === currentId);
     if (!item) return;
-    const v = $("#d-target").value.trim();
-    item.target = v ? Math.max(1, parseInt(v, 10) || 0) || null : null;
+    const v = $("#d-target").value.trim().replace(",", ".");
+    const n = parseFloat(v);
+    item.target = v && isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
     await browser.storage.local.set({ items: items });
     renderTargetBar(item);
     const b = $("#d-target-save");
