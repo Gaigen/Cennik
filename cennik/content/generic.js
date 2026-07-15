@@ -1,9 +1,11 @@
 "use strict";
 
 /*
- * Ценник — универсальный контент-скрипт: любой магазин с разметкой
- * schema.org (JSON-LD). Кнопка появляется, только если на странице
- * нашлась цена товара. На WB и Ozon не запускается — у них свои скрипты.
+ * Ценник — универсальный контент-скрипт: любой магазин.
+ * Ищет цену слоями: JSON-LD (schema.org) → микроразметка → мета-теги →
+ * JSON-состояние SPA (runParams, __NEXT_DATA__ и т.п.) → видимая цена в DOM.
+ * Два последних слоя работают на «сложных» площадках вроде AliExpress и Temu.
+ * Кнопка появляется, только если цена нашлась. На WB и Ozon не запускается.
  */
 
 (function () {
@@ -21,7 +23,7 @@
     const params = new URLSearchParams(location.search);
     const drop = [];
     params.forEach(function (v, k) {
-      if (/^utm_/i.test(k) || /^(fbclid|gclid|yclid|ysclid|_openstat)$/i.test(k)) drop.push(k);
+      if (/^(utm_|aff_)/i.test(k) || /^(fbclid|gclid|yclid|ysclid|_openstat|spm|scm|pdp_npi|algo_pvid|algo_exp_id|gatewayAdapt|srcSns|terminal_id)$/i.test(k)) drop.push(k);
     });
     for (const k of drop) params.delete(k);
     const q = params.toString();
@@ -116,7 +118,7 @@
     return null;
   }
 
-  function findProduct() {
+  function fromJsonLd() {
     const candidates = [];
     const collect = function (x) {
       if (Array.isArray(x)) x.forEach(collect);
@@ -151,6 +153,177 @@
     return { price: picked.offer.price, currency: picked.offer.currency, title: title };
   }
 
+  function normCur(cur) {
+    if (!cur) return null;
+    let c = String(cur).trim().toUpperCase();
+    if (c === "RUR") c = "RUB";
+    return /^[A-Z]{3}$/.test(c) ? c : null;
+  }
+
+  function metaContent(names) {
+    for (const n of names) {
+      const el = document.querySelector('meta[property="' + n + '"], meta[name="' + n + '"], meta[itemprop="' + n + '"]');
+      if (el && el.getAttribute("content")) return el.getAttribute("content");
+    }
+    return null;
+  }
+
+  function pageTitle() {
+    const og = metaContent(["og:title"]);
+    if (og && og.trim()) return og.trim();
+    const h1 = document.querySelector("h1");
+    if (h1 && h1.textContent.trim()) return h1.textContent.trim();
+    return (document.title || "").trim();
+  }
+
+  // ---- слой 2: микроразметка schema.org (itemprop) ----
+  function microdataProduct() {
+    const scopes = document.querySelectorAll('[itemtype*="schema.org/Product"]');
+    for (const scope of scopes) {
+      const priceEl = scope.querySelector('[itemprop="price"]');
+      if (!priceEl) continue;
+      const price = parseNum(priceEl.getAttribute("content") || priceEl.textContent);
+      if (price == null) continue;
+      const curEl = scope.querySelector('[itemprop="priceCurrency"]');
+      const nameEl = scope.querySelector('[itemprop="name"]');
+      return {
+        price: price,
+        currency: normCur(curEl && (curEl.getAttribute("content") || curEl.textContent)),
+        title: (nameEl && nameEl.textContent.trim()) || pageTitle()
+      };
+    }
+    return null;
+  }
+
+  // ---- слой 3: мета-теги og:price / product:price ----
+  function metaProduct() {
+    const price = parseNum(metaContent(["product:price:amount", "og:price:amount", "price"]));
+    if (price == null) return null;
+    return {
+      price: price,
+      currency: normCur(metaContent(["product:price:currency", "og:price:currency", "priceCurrency"])),
+      title: pageTitle()
+    };
+  }
+
+  function hardShop() {
+    return /aliexpress\.|temu\./i.test(location.hostname);
+  }
+
+  function deepAllowed() {
+    if (hardShop()) return true;
+    const t = metaContent(["og:type"]);
+    return Boolean(t && /product/i.test(t));
+  }
+
+  // ---- слой 4: JSON-состояние SPA (runParams, __NEXT_DATA__ и т.п.) ----
+  function scanState(rootObj) {
+    let best = null;
+    let title = null;
+    const consider = function (path, value, currency) {
+      let score = 0;
+      if (/sale|activity|discount|actual|final|current/.test(path)) score += 2;
+      if (/min/.test(path)) score += 1;
+      if (/old|origin|market|list|cross|max|full/.test(path)) score -= 2;
+      if (!best || score > best.score || (score === best.score && value < best.value)) {
+        best = { score: score, value: value, currency: currency };
+      }
+    };
+    const seen = new Set();
+    const stack = [{ v: rootObj, path: "", d: 0 }];
+    let n = 0;
+    while (stack.length && n < 30000) {
+      const cur = stack.pop();
+      const v = cur.v;
+      n++;
+      if (!v || typeof v !== "object" || cur.d > 14 || seen.has(v)) continue;
+      seen.add(v);
+      for (const k of Object.keys(v)) {
+        const val = v[k];
+        const path = cur.path + "." + k.toLowerCase();
+        if (val && typeof val === "object") {
+          if (/price|amount/i.test(k)) {
+            const num = parseNum(val.value != null ? val.value : val.amount);
+            if (num != null) {
+              consider(path, num, normCur(val.currency));
+              continue;
+            }
+          }
+          stack.push({ v: val, path: path, d: cur.d + 1 });
+        } else {
+          if (!title && typeof val === "string" && val.trim().length > 8 && /^(subject|productTitle|itemTitle|goodsName|goods_name)$/i.test(k)) {
+            title = val.trim();
+          }
+          if (/price/i.test(k) && !/id|text|str|unit|per|old|origin|max|full/i.test(k)) {
+            const num = parseNum(val);
+            if (num != null && num < 100000000) consider(path, num, null);
+          }
+        }
+      }
+    }
+    if (!best) return null;
+    return { price: best.value, currency: best.currency, title: title || pageTitle() };
+  }
+
+  function stateProduct() {
+    if (!deepAllowed()) return null;
+    const names = ["runParams", "__AER_DATA__", "rawData", "__INITIAL_STATE__", "__NUXT__"];
+    const w = window.wrappedJSObject;
+    for (const name of names) {
+      let rootObj = null;
+      try {
+        if (w && w[name]) rootObj = JSON.parse(JSON.stringify(w[name]));
+      } catch (e) {
+        rootObj = null;
+      }
+      if (!rootObj) continue;
+      const found = scanState(rootObj);
+      if (found) return found;
+    }
+    const nd = document.getElementById("__NEXT_DATA__");
+    if (nd) {
+      try {
+        const found = scanState(JSON.parse(nd.textContent));
+        if (found) return found;
+      } catch (e) {
+        /* битый JSON — пропускаем */
+      }
+    }
+    return null;
+  }
+
+  // ---- слой 5: видимая цена в DOM (только AliExpress и Temu) ----
+  function domProduct() {
+    if (!hardShop()) return null;
+    const els = document.querySelectorAll('[class*="rice"], [itemprop="price"]');
+    for (const el of els) {
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      const txt = (el.getAttribute("content") || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt || txt.length > 40) continue;
+      const m = txt.match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?/);
+      if (!m) continue;
+      const sym = m[1] || m[3];
+      if (!sym) continue;
+      const price = parseNum(m[2]);
+      if (price == null) continue;
+      let cur = null;
+      if (sym === "₽" || sym.indexOf("руб") === 0) cur = "RUB";
+      else if (sym.indexOf("$") !== -1) cur = "USD";
+      else if (sym === "€") cur = "EUR";
+      else if (sym === "₸") cur = "KZT";
+      else if (sym === "₴") cur = "UAH";
+      else if (sym === "¥") cur = "CNY";
+      return { price: price, currency: cur, title: pageTitle() };
+    }
+    return null;
+  }
+
+  // Слои перебираются по очереди — от самых надёжных к эвристикам.
+  function findProduct() {
+    return fromJsonLd() || microdataProduct() || metaProduct() || stateProduct() || domProduct();
+  }
+
   function removeWidget() {
     if (root) {
       root.remove();
@@ -181,7 +354,18 @@
     browser.runtime
       .sendMessage({ type: "isTracked", id: "web:" + normUrl() })
       .then((tracked) => {
-        if (tracked) setDone();
+        if (!tracked) return;
+        setDone();
+        // цена уже видна на странице — передаём её фону (пассивное обновление:
+        // работает даже там, где серверный запрос блокирует антибот)
+        browser.runtime
+          .sendMessage({
+            type: "priceSeen",
+            id: "web:" + normUrl(),
+            price: product.price,
+            currency: product.currency || null
+          })
+          .catch(() => {});
       })
       .catch(() => {});
 

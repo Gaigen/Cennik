@@ -226,6 +226,117 @@ function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
   return null;
 }
 
+// ---------- запасные слои: микроразметка, мета-теги, JSON-состояние ----------
+
+function normCur(cur) {
+  if (!cur) return null;
+  let c = String(cur).trim().toUpperCase();
+  if (c === "RUR") c = "RUB";
+  return /^[A-Z]{3}$/.test(c) ? c : null;
+}
+
+function microdataProduct(doc) {
+  const scopes = doc.querySelectorAll('[itemtype*="schema.org/Product"]');
+  for (const scope of scopes) {
+    const priceEl = scope.querySelector('[itemprop="price"]');
+    if (!priceEl) continue;
+    const price = parseNum(priceEl.getAttribute("content") || priceEl.textContent);
+    if (price == null) continue;
+    const curEl = scope.querySelector('[itemprop="priceCurrency"]');
+    const nameEl = scope.querySelector('[itemprop="name"]');
+    return {
+      price: price,
+      currency: normCur(curEl && (curEl.getAttribute("content") || curEl.textContent)),
+      title: nameEl ? nameEl.textContent.trim() : null
+    };
+  }
+  return null;
+}
+
+function metaContent(doc, names) {
+  for (const n of names) {
+    const el = doc.querySelector('meta[property="' + n + '"], meta[name="' + n + '"], meta[itemprop="' + n + '"]');
+    if (el && el.getAttribute("content")) return el.getAttribute("content");
+  }
+  return null;
+}
+
+function metaProduct(doc, titleHint) {
+  const price = parseNum(metaContent(doc, ["product:price:amount", "og:price:amount", "price"]));
+  if (price == null) return null;
+  return {
+    price: price,
+    currency: normCur(metaContent(doc, ["product:price:currency", "og:price:currency", "priceCurrency"])),
+    title: titleHint || null
+  };
+}
+
+// Ищет цену в больших JSON-состояниях SPA-магазинов (__NEXT_DATA__ и т.п.).
+function scanState(rootObj, fallbackTitle) {
+  let best = null;
+  let title = null;
+  const consider = function (path, value, currency) {
+    let score = 0;
+    if (/sale|activity|discount|actual|final|current/.test(path)) score += 2;
+    if (/min/.test(path)) score += 1;
+    if (/old|origin|market|list|cross|max|full/.test(path)) score -= 2;
+    if (!best || score > best.score || (score === best.score && value < best.value)) {
+      best = { score: score, value: value, currency: currency };
+    }
+  };
+  const seen = new Set();
+  const stack = [{ v: rootObj, path: "", d: 0 }];
+  let n = 0;
+  while (stack.length && n < 30000) {
+    const cur = stack.pop();
+    const v = cur.v;
+    n++;
+    if (!v || typeof v !== "object" || cur.d > 14 || seen.has(v)) continue;
+    seen.add(v);
+    for (const k of Object.keys(v)) {
+      const val = v[k];
+      const path = cur.path + "." + k.toLowerCase();
+      if (val && typeof val === "object") {
+        if (/price|amount/i.test(k)) {
+          const num = parseNum(val.value != null ? val.value : val.amount);
+          if (num != null) {
+            consider(path, num, normCur(val.currency));
+            continue;
+          }
+        }
+        stack.push({ v: val, path: path, d: cur.d + 1 });
+      } else {
+        if (!title && typeof val === "string" && val.trim().length > 8 && /^(subject|productTitle|itemTitle|goodsName|goods_name)$/i.test(k)) {
+          title = val.trim();
+        }
+        if (/price/i.test(k) && !/id|text|str|unit|per|old|origin|max|full/i.test(k)) {
+          const num = parseNum(val);
+          if (num != null && num < 100000000) consider(path, num, null);
+        }
+      }
+    }
+  }
+  if (!best) return null;
+  return { price: best.value, currency: best.currency, title: title || fallbackTitle || null };
+}
+
+function nextDataProduct(doc, titleHint) {
+  const el = doc.getElementById("__NEXT_DATA__");
+  if (!el) return null;
+  try {
+    return scanState(JSON.parse(el.textContent), titleHint);
+  } catch (e) {
+    return null;
+  }
+}
+
+function fallbackFromDoc(doc, titleHint) {
+  const found = microdataProduct(doc) || metaProduct(doc, titleHint) || nextDataProduct(doc, titleHint);
+  if (!found) return null;
+  if (!found.title) found.title = titleHint || (doc.title || "").trim() || null;
+  return found;
+}
+
 function productFromDoc(doc, pageUrl) {
   const candidates = [];
   const collect = function (x) {
@@ -264,7 +375,7 @@ function productFromDoc(doc, pageUrl) {
   const h1 = doc.querySelector("h1");
   const titleHint = (og && og.getAttribute("content")) || (h1 && h1.textContent) || "";
   const picked = pickProduct(candidates, pageUrl, pagePaths, titleHint);
-  if (!picked) return null;
+  if (!picked) return fallbackFromDoc(doc, titleHint);
   let title = picked.d.name ? String(picked.d.name) : null;
   if (!title) {
     title = (og && og.getAttribute("content")) || (doc.title || "").trim() || null;
@@ -279,7 +390,7 @@ function normalizeWebUrl(raw) {
   const params = new URLSearchParams(u.search);
   const drop = [];
   params.forEach(function (v, k) {
-    if (/^utm_/i.test(k) || /^(fbclid|gclid|yclid|ysclid|_openstat)$/i.test(k)) drop.push(k);
+    if (/^(utm_|aff_)/i.test(k) || /^(fbclid|gclid|yclid|ysclid|_openstat|spm|scm|pdp_npi|algo_pvid|algo_exp_id|gatewayAdapt|srcSns|terminal_id)$/i.test(k)) drop.push(k);
   });
   for (const k of drop) params.delete(k);
   const q = params.toString();
@@ -395,8 +506,8 @@ function withTimeout(promise, ms) {
 }
 
 // Проверяет один товар. Мутирует item, сохранение — на вызывающем.
-async function checkItem(item, settings) {
-  const info = await withTimeout(fetchInfo(item), CHECK_TIMEOUT_MS);
+async function checkItem(item, settings, presetInfo) {
+  const info = presetInfo || (await withTimeout(fetchInfo(item), CHECK_TIMEOUT_MS));
   if (!info || info.price == null) throw new Error("Цена не пришла");
   const prev = item.lastPrice;
   if (info.currency && info.currency !== item.currency) item.currency = info.currency;
@@ -527,7 +638,7 @@ async function addItem(msg) {
     const errors = {
       wb: "Цены нет в ответе WB — возможно, товара нет в наличии",
       ozon: "Не удалось получить цену — открой товар на Ozon и нажми кнопку на странице",
-      web: "Не нашёл цену в разметке страницы (schema.org) — этот магазин пока не поддерживается"
+      web: "Не удалось получить цену с сервера — открой страницу товара и нажми там кнопку «Следить за ценой»"
     };
     return { ok: false, error: errors[source] };
   }
@@ -581,6 +692,23 @@ browser.runtime.onMessage.addListener((msg) => {
       return checkAll();
     case "checkOne":
       return checkOne(msg.id);
+    case "priceSeen":
+      return (async function () {
+        if (!msg.id || msg.price == null) return false;
+        if (checkPromise) await checkPromise.catch(function () {});
+        const { items, settings } = await getAll();
+        const item = items.find(function (x) {
+          return x.id === msg.id;
+        });
+        if (!item) return false;
+        try {
+          await checkItem(item, settings, { price: msg.price, currency: msg.currency || null });
+          await saveItems(items);
+        } catch (e) {
+          /* некорректная цена — игнорируем */
+        }
+        return true;
+      })();
     case "reschedule":
       return setupAlarm();
     case "tgDetect":
