@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+
+<!-- ===== экран: список ===== -->
+<div class="screen" id="scr-main">
+  <div class="hdr">
+    <svg class="logo" viewBox="0 0 26 26" fill="none" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="#2783DE"/><path d="M7 15.5 11 11l3 3 5-6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span class="hdr-name">Ценник</span>
+    <span class="hdr-count" id="count" hidden>0</span>
+    <span class="hdr-spacer"></span>
+    <button class="icon-btn" id="btn-refresh" title="Проверить цены сейчас" aria-label="Проверить цены сейчас">
+      <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M14 8.5a5.5 5.5 0 1 1-1.6-3.9M14 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-settings" title="Настройки" aria-label="Настройки">
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><circle cx="9" cy="9" r="2.2" stroke="currentColor" stroke-width="1.6"/><path d="M9 1.8v2M9 14.2v2M1.8 9h2M14.2 9h2M3.9 3.9l1.4 1.4M12.7 12.7l1.4 1.4M14.1 3.9l-1.4 1.4M5.3 12.7l-1.4 1.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="sub"><span class="dot-ok"></span><span id="sub-text">…</span></div>
+
+  <div class="list" id="list"></div>
+
+  <div class="empty" id="empty" hidden>
+    <svg viewBox="0 0 26 26" fill="none" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="#E5F2FC"/><path d="M7 15.5 11 11l3 3 5-6" stroke="#2783DE" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <b>Пока пусто</b>
+    <p>Открой страницу товара — WB, Ozon или почти любой магазин — и нажми кнопку «Следить за ценой», или вставь ссылку ниже.</p>
+  </div>
+
+  <div class="addbar">
+    <input id="add-input" type="text" placeholder="Ссылка на страницу товара" aria-label="Ссылка на товар">
+    <button id="add-btn">Следить</button>
+  </div>
+</div>
+
+<!-- ===== экран: товар ===== -->
+<div class="screen" id="scr-detail" hidden>
+  <div class="back-row">
+    <button class="back-btn" id="btn-back-detail">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M9 2 4 7l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Все товары
+    </button>
+  </div>
+  <div class="detail-body">
+    <div class="d-title" id="d-title"></div>
+    <div class="d-meta"><span class="chip" id="d-store"></span><span class="goal" id="d-added"></span></div>
+
+    <div class="d-price-row">
+      <span class="d-price" id="d-price"></span>
+      <span class="delta" id="d-delta"></span>
+    </div>
+
+    <div class="card">
+      <div class="target-row">
+        <div>
+          <div class="card-label">Целевая цена</div>
+          <div class="target-input-row">
+            <input id="d-target" type="number" min="1" placeholder="не задана">
+            <span class="target-cur">₽</span>
+          </div>
+        </div>
+        <button class="target-edit" id="d-target-save">Сохранить</button>
+      </div>
+      <div class="bar" id="d-bar-wrap" hidden><div id="d-bar"></div></div>
+      <div class="bar-note" id="d-bar-note" hidden></div>
+    </div>
+
+    <div class="card chart-wrap">
+      <div class="chart-head">
+        <span class="card-label">История цены</span>
+        <span class="card-label" id="d-chart-note"></span>
+      </div>
+      <div id="d-chart"></div>
+      <div class="stats">
+        <div class="stat"><span>Минимум</span><b id="d-min"></b></div>
+        <div class="stat"><span>Максимум</span><b id="d-max"></b></div>
+        <div class="stat"><span>Средняя</span><b id="d-avg"></b></div>
+      </div>
+    </div>
+
+    <div class="honest" id="d-honest" hidden>
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="7.2" fill="#46A171"/><path d="M5.8 9.2 8 11.4l4.2-4.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div><b id="d-honest-title"></b><p id="d-honest-text"></p></div>
+    </div>
+  </div>
+  <div class="btn-row">
+    <button class="btn primary" id="d-open">Открыть в магазине</button>
+    <button class="btn ghost" id="d-remove">Не следить</button>
+  </div>
+</div>
+
+<!-- ===== экран: настройки ===== -->
+<div class="screen" id="scr-settings" hidden>
+  <div class="back-row">
+    <button class="back-btn" id="btn-back-settings">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M9 2 4 7l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Настройки
+    </button>
+  </div>
+  <div class="set-body">
+    <div class="set-sec">Уведомления</div>
+    <div class="row">
+      <div class="row-label"><b>В браузере</b><span>Цель достигнута или цена упала</span></div>
+      <button class="toggle" id="set-bnotif" aria-label="Уведомления в браузере"></button>
+    </div>
+    <div class="row">
+      <div class="row-label"><b>При любом снижении</b><span>А не только при достижении цели</span></div>
+      <button class="toggle" id="set-drop" aria-label="Уведомлять при любом снижении"></button>
+    </div>
+
+    <div class="tg-card">
+      <div class="tg-status" id="tg-status-row">
+        <span class="dot-ok" id="tg-dot" hidden></span>
+        <div><b id="tg-status">Telegram не подключён</b><br><span id="tg-substatus">Уведомления на телефон через твоего бота</span></div>
+      </div>
+      <div class="tg-form">
+        <input id="tg-token" type="password" placeholder="Токен бота от @BotFather" aria-label="Токен бота">
+        <button id="tg-connect">Подключить</button>
+        <button id="tg-test" hidden>Тест</button>
+      </div>
+      <div class="tg-note" id="tg-note">Создай бота через @BotFather (команда /newbot), вставь токен сюда, потом отправь своему боту /start и нажми «Подключить». Токен хранится только на этом устройстве.</div>
+    </div>
+
+    <div class="set-sec">Проверка цен</div>
+    <div class="row">
+      <div class="row-label"><b>Частота</b><span>Пока браузер открыт</span></div>
+      <select class="select" id="set-interval" aria-label="Частота проверки">
+        <option value="60">Каждый час</option>
+        <option value="180">Каждые 3 часа</option>
+        <option value="360">Каждые 6 часов</option>
+        <option value="1440">Раз в день</option>
+      </select>
+    </div>
+
+    <div class="set-sec">Оформление</div>
+    <div class="row">
+      <div class="row-label"><b>Тема</b><span>Тёмная, светлая или как в системе</span></div>
+      <select class="select" id="set-theme" aria-label="Тема">
+        <option value="auto">Системная</option>
+        <option value="light">Светлая</option>
+        <option value="dark">Тёмная</option>
+      </select>
+    </div>
+
+    <div class="set-sec">Данные</div>
+    <div class="row">
+      <div class="row-label"><b>Экспорт</b><span>Вся история в JSON</span></div>
+      <button class="link-btn" id="btn-export">Скачать</button>
+    </div>
+    <div class="row">
+      <div class="row-label"><b>Очистить всё</b><span>Удалить товары и историю без возврата</span></div>
+      <button class="link-btn danger" id="btn-clear">Очистить</button>
+    </div>
+  </div>
+  <div class="set-foot">
+    <span>Ценник v0.3.0 · всё хранится локально</span>
+  </div>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>
