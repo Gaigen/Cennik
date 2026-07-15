@@ -157,3 +157,42 @@ button.danger { background: none; border: 1px solid var(--bad); color: var(--bad
 #bulkbar button:hover { border-color: var(--accent); }
 #bulk-delete { border-color: var(--bad) !important; color: var(--bad); }
 #bulk-cancel { border-color: transparent !important; background: none !important; color: var(--muted); }
+
+/* ===== v0.8.0: пауза, заметки, кастомизация ===== */
+
+.item.paused { opacity: .55; }
+.item.paused:hover, .item.paused.active { opacity: .9; }
+
+.i-note {
+  font-size: 11.5px;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#d-pause.on { color: var(--accent); }
+
+.d-note-label {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#d-note-text {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 4px;
+  min-height: 46px;
+  resize: vertical;
+  background: transparent;
+  color: inherit;
+  border: 1px solid rgba(127, 127, 127, .35);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+}
+#d-note-text:focus { outline: none; border-color: var(--accent); }

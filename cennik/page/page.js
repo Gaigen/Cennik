@@ -3,7 +3,8 @@
 /*
  * Ценник — полноценная страница управления товарами.
  * Папки, поиск, сортировка, фильтр по магазину, избранное,
- * мультивыбор, drag & drop (порядок и папки), интерактивный график.
+ * мультивыбор, drag & drop (порядок и папки), интерактивный график,
+ * пауза, заметки, свои названия и значки-эмодзи.
  * Перерисовывается в реальном времени через storage.onChanged.
  */
 
@@ -55,6 +56,11 @@ function storeName(item) {
   } catch (e) {
     return "магазин";
   }
+}
+
+// Отображаемое имя: своё название (если задано) вместо магазинного.
+function baseName(item) {
+  return item.customTitle || item.title || "Без названия";
 }
 
 function relTime(t) {
@@ -322,6 +328,8 @@ function visibleItems() {
     list = list.filter(function (i) {
       return (
         (i.title || "").toLowerCase().indexOf(q) !== -1 ||
+        (i.customTitle || "").toLowerCase().indexOf(q) !== -1 ||
+        (i.note || "").toLowerCase().indexOf(q) !== -1 ||
         storeName(i).toLowerCase().indexOf(q) !== -1
       );
     });
@@ -368,7 +376,8 @@ function renderList() {
     row.className =
       "item" +
       (it.id === currentId ? " active" : "") +
-      (selected.has(it.id) ? " selected" : "");
+      (selected.has(it.id) ? " selected" : "") +
+      (it.paused ? " paused" : "");
     row.draggable = true;
 
     const check = document.createElement("input");
@@ -387,15 +396,26 @@ function renderList() {
     main.className = "i-main";
     const t = document.createElement("div");
     t.className = "i-title";
-    t.textContent = (it.fav ? "⭐ " : "") + (it.title || "Без названия");
+    t.textContent =
+      (it.fav ? "⭐ " : "") +
+      (it.emoji ? it.emoji + " " : "") +
+      baseName(it);
     const sub = document.createElement("div");
     sub.className = "i-sub muted";
     sub.textContent =
+      (it.paused ? "⏸ пауза · " : "") +
       storeName(it) +
       (it.folder ? " · " + it.folder : "") +
       " · " + relTime(it.lastChecked);
     main.appendChild(t);
     main.appendChild(sub);
+    if (it.note) {
+      const nt = document.createElement("div");
+      nt.className = "i-note muted";
+      nt.textContent = "📝 " + it.note;
+      nt.title = it.note;
+      main.appendChild(nt);
+    }
 
     const right = document.createElement("div");
     right.className = "i-right";
@@ -443,6 +463,16 @@ function renderList() {
       await refresh();
     });
     if (it.fav) favBtn.classList.add("on");
+    const pauseBtn = mkAct("⏸", it.paused ? "Возобновить слежение" : "Пауза — не проверять цену", async function () {
+      await withFreshItems(function (fresh) {
+        const x = fresh.find(function (f) { return f.id === it.id; });
+        if (!x) return false;
+        x.paused = !x.paused;
+        return true;
+      });
+      await refresh();
+    });
+    if (it.paused) pauseBtn.classList.add("on");
     mkAct("↻", "Проверить цену", async function (b) {
       b.disabled = true;
       await browser.runtime
@@ -723,12 +753,16 @@ function renderDetail() {
   }
   panel.hidden = false;
   const a = $("#d-title");
-  a.textContent = it.title || "Без названия";
+  a.textContent = (it.emoji ? it.emoji + " " : "") + baseName(it);
   a.href = it.url;
   const favB = $("#d-fav");
   favB.classList.toggle("on", Boolean(it.fav));
   favB.title = it.fav ? "Убрать из избранного" : "В избранное";
+  const pB = $("#d-pause");
+  pB.classList.toggle("on", Boolean(it.paused));
+  pB.title = it.paused ? "Слежение на паузе — возобновить" : "Пауза — не проверять цену";
   $("#d-store").textContent =
+    (it.paused ? "⏸ на паузе · " : "") +
     storeName(it) +
     " · добавлен " + new Date(it.added).toLocaleDateString("ru-RU") +
     " · проверка: " + relTime(it.lastChecked);
@@ -744,6 +778,15 @@ function renderDetail() {
   }
   if (document.activeElement !== $("#d-target")) {
     $("#d-target").value = it.target != null ? String(it.target) : "";
+  }
+  if (document.activeElement !== $("#d-emoji")) {
+    $("#d-emoji").value = it.emoji || "";
+  }
+  if (document.activeElement !== $("#d-name")) {
+    $("#d-name").value = it.customTitle || "";
+  }
+  if (document.activeElement !== $("#d-note-text")) {
+    $("#d-note-text").value = it.note || "";
   }
   renderFolderSelect(it);
   renderStats(it);
@@ -904,6 +947,17 @@ $("#d-fav").addEventListener("click", async function () {
   await refresh();
 });
 
+$("#d-pause").addEventListener("click", async function () {
+  if (!currentId) return;
+  await withFreshItems(function (fresh) {
+    const it = fresh.find(function (x) { return x.id === currentId; });
+    if (!it) return false;
+    it.paused = !it.paused;
+    return true;
+  });
+  await refresh();
+});
+
 // интерактивный график: тултип с ценой и датой под курсором
 $("#d-chart").addEventListener("mousemove", function (e) {
   if (!chartData) return;
@@ -982,11 +1036,17 @@ $("#d-save").addEventListener("click", async function () {
     target = Math.round(n * 100) / 100;
   }
   const folder = $("#d-folder").value || null;
+  const emoji = $("#d-emoji").value.trim();
+  const name = $("#d-name").value.trim();
+  const note = $("#d-note-text").value.trim();
   await withFreshItems(function (fresh) {
     const it = fresh.find(function (x) { return x.id === currentId; });
     if (!it) return false;
     it.target = target;
     it.folder = folder;
+    it.emoji = emoji || null;
+    it.customTitle = name || null;
+    it.note = note || null;
     return true;
   });
   const b = $("#d-save");

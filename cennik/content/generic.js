@@ -319,6 +319,183 @@
     return null;
   }
 
+  // ---------- пипетка цены ----------
+  // Пользователь кликает по цене на странице — запоминаем CSS-путь
+  // элемента; дальше цена читается из него (и фоном при проверках).
+
+  let pickBox = null;
+  let pickTarget = null;
+  let pickTries = 0;
+  let pickSent = false;
+
+  function priceFromText(txt) {
+    const m = String(txt || "").replace(/\s+/g, " ").match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?/);
+    if (!m) return null;
+    const price = parseNum(m[2]);
+    if (price == null) return null;
+    const sym = m[1] || m[3] || "";
+    let cur = null;
+    if (sym === "₽" || sym.indexOf("руб") === 0) cur = "RUB";
+    else if (sym.indexOf("$") !== -1) cur = "USD";
+    else if (sym === "€") cur = "EUR";
+    else if (sym === "₸") cur = "KZT";
+    else if (sym === "₴") cur = "UAH";
+    else if (sym === "¥") cur = "CNY";
+    return { price: price, currency: cur };
+  }
+
+  function cssPath(el) {
+    const parts = [];
+    let node = el;
+    while (node && node.nodeType === 1 && node !== document.body && parts.length < 10) {
+      if (node.id) {
+        parts.unshift("#" + CSS.escape(node.id));
+        return parts.join(" > ");
+      }
+      let i = 1;
+      let sib = node;
+      while ((sib = sib.previousElementSibling)) {
+        if (sib.localName === node.localName) i++;
+      }
+      parts.unshift(node.localName + ":nth-of-type(" + i + ")");
+      node = node.parentElement;
+    }
+    parts.unshift("body");
+    return parts.join(" > ");
+  }
+
+  function toast(text) {
+    const t = document.createElement("div");
+    t.textContent = text;
+    t.style.cssText = "position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#1f1f1f;color:#fff;font:13px/1.4 sans-serif;padding:9px 14px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.3);max-width:80vw;";
+    document.documentElement.appendChild(t);
+    setTimeout(function () { t.remove(); }, 4000);
+  }
+
+  function pickMove(e) {
+    if (!pickBox) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    if (!el || pickBox.contains(el)) return;
+    pickTarget = el;
+    const r = el.getBoundingClientRect();
+    const hl = pickBox.children[0];
+    hl.style.display = "block";
+    hl.style.top = r.top + "px";
+    hl.style.left = r.left + "px";
+    hl.style.width = r.width + "px";
+    hl.style.height = r.height + "px";
+    const found = priceFromText(el.textContent);
+    pickBox.children[1].textContent = found
+      ? "Цена: " + found.price + (found.currency ? " " + found.currency : "") + " — кликни, чтобы следить (Esc — отмена)"
+      : "Наведи на цену и кликни (Esc — отмена)";
+  }
+
+  function pickClick(e) {
+    if (!pickBox) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = pickTarget;
+    if (!el) return;
+    const found = priceFromText(el.getAttribute("content") || el.textContent);
+    if (!found) {
+      pickBox.children[1].textContent = "Не вижу здесь числа — кликни точнее по цене";
+      return;
+    }
+    const sel = cssPath(el);
+    stopPicker();
+    browser.runtime
+      .sendMessage({
+        type: "addItem",
+        source: "web",
+        url: normUrl(),
+        titleHint: pageTitle(),
+        priceHint: found.price,
+        currencyHint: found.currency || null,
+        pickSel: sel
+      })
+      .then(function (res) {
+        toast(res && res.ok ? "✓ Следим! Цена: " + found.price : "Не получилось добавить товар");
+      })
+      .catch(function () {
+        toast("Не получилось добавить товар");
+      });
+  }
+
+  function pickKey(e) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      stopPicker();
+    }
+  }
+
+  function stopPicker() {
+    if (pickBox) {
+      pickBox.remove();
+      pickBox = null;
+    }
+    pickTarget = null;
+    document.removeEventListener("mousemove", pickMove, true);
+    document.removeEventListener("click", pickClick, true);
+    document.removeEventListener("keydown", pickKey, true);
+  }
+
+  function startPicker() {
+    stopPicker();
+    pickBox = document.createElement("div");
+    pickBox.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    const hl = document.createElement("div");
+    hl.style.cssText = "position:fixed;display:none;border:2px solid #2783DE;background:rgba(39,131,222,.12);border-radius:4px;";
+    const label = document.createElement("div");
+    label.style.cssText = "position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#1f1f1f;color:#fff;font:13px/1.4 sans-serif;padding:9px 14px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.3);max-width:80vw;";
+    label.textContent = "Кликни по цене товара (Esc — отмена)";
+    pickBox.appendChild(hl);
+    pickBox.appendChild(label);
+    document.documentElement.appendChild(pickBox);
+    document.addEventListener("mousemove", pickMove, true);
+    document.addEventListener("click", pickClick, true);
+    document.addEventListener("keydown", pickKey, true);
+  }
+
+  browser.runtime.onMessage.addListener(function (msg) {
+    if (msg && msg.type === "startPicker") {
+      startPicker();
+      return Promise.resolve(true);
+    }
+    return undefined;
+  });
+
+  // Пассивное обновление «пипеточных» товаров при заходе на страницу.
+  function tryPickSeen(u) {
+    const id = "web:" + u;
+    browser.runtime
+      .sendMessage({ type: "getItem", id: id })
+      .then(function (item) {
+        if (pickSent) return;
+        if (!item || !item.pickSel) {
+          pickSent = true;
+          return;
+        }
+        let el = null;
+        try {
+          el = document.querySelector(item.pickSel);
+        } catch (e) {
+          el = null;
+        }
+        const found = el && priceFromText(el.getAttribute("content") || el.textContent);
+        if (!found) return;
+        pickSent = true;
+        browser.runtime
+          .sendMessage({
+            type: "priceSeen",
+            id: id,
+            price: found.price,
+            currency: found.currency || item.currency || null
+          })
+          .catch(function () {});
+      })
+      .catch(function () {});
+  }
+
   // Слои перебираются по очереди — от самых надёжных к эвристикам.
   function findProduct() {
     return fromJsonLd() || microdataProduct() || metaProduct() || stateProduct() || domProduct();
@@ -401,7 +578,13 @@
     if (u !== currentUrl) {
       currentUrl = u;
       attempts = 0;
+      pickTries = 0;
+      pickSent = false;
       removeWidget();
+    }
+    if (!pickSent && pickTries < 15) {
+      pickTries++;
+      tryPickSeen(u);
     }
     if (root || attempts >= 15) return;
     attempts++;

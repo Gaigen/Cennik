@@ -11,6 +11,7 @@ const DEFAULTS = {
   intervalMin: 180,
   browserNotif: true,
   notifyOnDrop: true,
+  notifyPctDrop: 0,
   tgToken: "",
   tgChatId: "",
   tgName: ""
@@ -399,7 +400,7 @@ function normalizeWebUrl(raw) {
 
 // Скачиваем HTML страницы товара с куками пользователя
 // и достаём цену из JSON-LD — работает для большинства магазинов.
-async function fetchGeneric(url) {
+async function fetchGeneric(url, pickSel) {
   const res = await fetch(url, {
     credentials: "include",
     headers: { Accept: "text/html" }
@@ -407,12 +408,48 @@ async function fetchGeneric(url) {
   if (!res.ok) throw new Error("HTTP " + res.status);
   const html = await res.text();
   const doc = new DOMParser().parseFromString(html, "text/html");
+  // приоритет — элемент, выбранный пипеткой
+  if (pickSel) {
+    const found = pickedFromDoc(doc, pickSel);
+    if (found) return found;
+  }
   return productFromDoc(doc, url);
+}
+
+// Число и валюта из текста вида «1 234,56 ₽» / «US $12.30».
+function priceFromText(txt) {
+  const m = String(txt || "").replace(/\s+/g, " ").match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?/);
+  if (!m) return null;
+  const price = parseNum(m[2]);
+  if (price == null) return null;
+  const sym = m[1] || m[3] || "";
+  let cur = null;
+  if (sym === "₽" || sym.indexOf("руб") === 0) cur = "RUB";
+  else if (sym.indexOf("$") !== -1) cur = "USD";
+  else if (sym === "€") cur = "EUR";
+  else if (sym === "₸") cur = "KZT";
+  else if (sym === "₴") cur = "UAH";
+  else if (sym === "¥") cur = "CNY";
+  return { price: price, currency: cur };
+}
+
+// Цена из элемента, выбранного пипеткой (CSS-путь сохранён в товаре).
+function pickedFromDoc(doc, pickSel) {
+  let el = null;
+  try {
+    el = doc.querySelector(pickSel);
+  } catch (e) {
+    return null;
+  }
+  if (!el) return null;
+  const found = priceFromText(el.getAttribute("content") || el.textContent);
+  if (!found) return null;
+  return { price: found.price, currency: found.currency, title: null };
 }
 
 function fetchInfo(item) {
   if (item.source === "ozon") return fetchOzon(item.pid);
-  if (item.source === "web") return fetchGeneric(item.url);
+  if (item.source === "web") return fetchGeneric(item.url, item.pickSel);
   return fetchWb(item.nmId);
 }
 
@@ -505,6 +542,13 @@ function withTimeout(promise, ms) {
   });
 }
 
+// Порог «уведомлять при падении на N%» из настроек.
+function pctDropHit(settings, prev, price) {
+  const pct = Number(settings.notifyPctDrop) || 0;
+  if (pct <= 0 || prev == null || !prev) return false;
+  return ((prev - price) / prev) * 100 >= pct;
+}
+
 // Проверяет один товар. Мутирует item, сохранение — на вызывающем.
 async function checkItem(item, settings, presetInfo) {
   const info = presetInfo || (await withTimeout(fetchInfo(item), CHECK_TIMEOUT_MS));
@@ -531,7 +575,15 @@ async function checkItem(item, settings, presetInfo) {
       item.title + "\nЦель была " + fmt(item.target, item.currency),
       item.url
     );
-  } else if (dropped && settings.notifyOnDrop && !alreadyNotified) {
+  } else if (dropped && !alreadyNotified && pctDropHit(settings, prev, info.price)) {
+    item.notifiedPrice = info.price;
+    await notifyAll(
+      settings,
+      "📉 Минус " + Math.round(((prev - info.price) / prev) * 100) + "%: " + fmt(prev, item.currency) + " → " + fmt(info.price, item.currency),
+      item.title,
+      item.url
+    );
+  } else if (dropped && settings.notifyOnDrop && !(Number(settings.notifyPctDrop) > 0) && !alreadyNotified) {
     item.notifiedPrice = info.price;
     await notifyAll(
       settings,
@@ -553,6 +605,7 @@ function checkAll() {
     let errors = 0;
     await Promise.all(
       items.map(function (item) {
+        if (item.paused) return Promise.resolve();
         return checkItem(item, settings).then(
           function (r) {
             if (r === "changed") changed++;
@@ -622,7 +675,7 @@ async function addItem(msg) {
   try {
     const info =
       source === "web"
-        ? await fetchGeneric(url)
+        ? await fetchGeneric(url, msg.pickSel || null)
         : source === "ozon"
           ? await fetchOzon(pid)
           : await fetchWb(pid);
@@ -657,6 +710,7 @@ async function addItem(msg) {
   };
   if (source === "ozon") item.pid = pid;
   if (source === "wb") item.nmId = pid;
+  if (source === "web" && msg.pickSel) item.pickSel = String(msg.pickSel);
   items.push(item);
   await saveItems(items);
   return { ok: true, item: item };
@@ -686,6 +740,10 @@ browser.runtime.onMessage.addListener((msg) => {
   switch (msg && msg.type) {
     case "isTracked":
       return getAll().then(({ items }) => items.some((x) => x.id === msg.id));
+    case "getItem":
+      return getAll().then(
+        ({ items }) => items.find((x) => x.id === msg.id) || null
+      );
     case "addItem":
       return addItem(msg);
     case "checkNow":

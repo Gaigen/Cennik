@@ -59,6 +59,9 @@
         <button class="icon-btn" id="d-fav" title="В избранное" aria-label="В избранное">
           <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M8.5 2.4l1.9 3.8 4.2.6-3 3 .7 4.2-3.8-2-3.8 2 .7-4.2-3-3 4.2-.6z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
         </button>
+        <button class="icon-btn" id="d-pause" title="Пауза — не проверять цену" aria-label="Пауза">
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M5 3v9M10 3v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
         <button class="icon-btn" id="d-refresh" title="Проверить цену сейчас" aria-label="Проверить цену сейчас">
           <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M14 8.5a5.5 5.5 0 1 1-1.6-3.9M14 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
@@ -86,6 +89,17 @@
         <select id="d-folder"></select>
       </label>
     </div>
+    <div class="d-grid">
+      <label>Значок (эмодзи)
+        <input id="d-emoji" type="text" maxlength="4" placeholder="🎧">
+      </label>
+      <label>Своё название
+        <input id="d-name" type="text" maxlength="120" placeholder="как в магазине">
+      </label>
+    </div>
+    <label class="d-note-label">Заметка
+      <textarea id="d-note-text" rows="2" maxlength="500" placeholder="например: ждать скидку к распродаже"></textarea>
+    </label>
     <div class="d-stats" id="d-stats"></div>
     <div class="d-actions">
       <button id="d-save" class="primary">Сохранить</button>

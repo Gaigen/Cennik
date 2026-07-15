@@ -9,7 +9,8 @@ const DEFAULTS = {
   tgToken: "",
   tgChatId: "",
   tgName: "",
-  theme: "auto"
+  theme: "auto",
+  notifyPctDrop: 0
 };
 
 let items = [];
@@ -61,6 +62,15 @@ function storeName(item) {
     }
   }
   return item.source;
+}
+
+// Имя для показа: эмодзи + своё название, ⏸ если на паузе.
+function dispName(item) {
+  return (
+    (item.paused ? "⏸ " : "") +
+    (item.emoji ? item.emoji + " " : "") +
+    (item.customTitle || item.title || "Без названия")
+  );
 }
 
 function relTime(t) {
@@ -214,7 +224,7 @@ function renderMain() {
     row.type = "button";
 
     const mid = el("div", "item-mid");
-    mid.appendChild(el("div", "item-title", item.title));
+    mid.appendChild(el("div", "item-title", dispName(item)));
     const meta = el("div", "item-meta");
     meta.appendChild(el("span", "chip", storeName(item)));
     if (item.target != null) {
@@ -268,7 +278,7 @@ function openDetail(id) {
   if (!item) return;
   currentId = id;
 
-  $("#d-title").textContent = item.title;
+  $("#d-title").textContent = dispName(item);
   $("#d-store").textContent =
     item.source === "wb" ? "Wildberries" : item.source === "ozon" ? "Ozon" : storeName(item);
   $("#d-added").textContent =
@@ -347,6 +357,7 @@ function renderSettings() {
   renderToggle($("#set-bnotif"), settings.browserNotif);
   renderToggle($("#set-drop"), settings.notifyOnDrop);
   $("#set-interval").value = String(settings.intervalMin);
+  $("#set-pct").value = String(settings.notifyPctDrop || 0);
   $("#set-theme").value = settings.theme || "auto";
   $("#tg-token").value = settings.tgToken;
   renderTgStatus();
@@ -410,6 +421,20 @@ async function init() {
   $("#btn-page").addEventListener("click", function () {
     browser.tabs.create({ url: browser.runtime.getURL("page/index.html") });
     window.close();
+  });
+
+  // пипетка: просим контент-скрипт активной вкладки включить режим выбора
+  $("#btn-pick").addEventListener("click", async function () {
+    const tabs = await browser.tabs.query({ active: true, currentWindow: true }).catch(function () { return []; });
+    const tab = tabs && tabs[0];
+    const ok = tab
+      ? await browser.tabs.sendMessage(tab.id, { type: "startPicker" }).catch(function () { return null; })
+      : null;
+    if (ok) {
+      window.close();
+    } else {
+      $("#sub-text").textContent = "Пипетка тут не работает (WB и Ozon отслеживаются сами)";
+    }
   });
 
   $("#d-refresh").addEventListener("click", async function () {
@@ -499,6 +524,11 @@ async function init() {
   $("#set-drop").addEventListener("click", async function () {
     settings.notifyOnDrop = !settings.notifyOnDrop;
     renderToggle(this, settings.notifyOnDrop);
+    await saveSettings();
+  });
+
+  $("#set-pct").addEventListener("change", async function () {
+    settings.notifyPctDrop = parseInt(this.value, 10) || 0;
     await saveSettings();
   });
 
