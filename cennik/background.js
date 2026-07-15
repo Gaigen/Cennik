@@ -418,7 +418,7 @@ async function fetchGeneric(url, pickSel) {
 
 // Число и валюта из текста вида «1 234,56 ₽» / «US $12.30».
 function priceFromText(txt) {
-  const m = String(txt || "").replace(/\s+/g, " ").match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?/);
+  const m = String(txt || "").replace(/\s+/g, " ").match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥|Kč|zł)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥|Kč|zł)?/);
   if (!m) return null;
   const price = parseNum(m[2]);
   if (price == null) return null;
@@ -430,6 +430,8 @@ function priceFromText(txt) {
   else if (sym === "₸") cur = "KZT";
   else if (sym === "₴") cur = "UAH";
   else if (sym === "¥") cur = "CNY";
+  else if (sym === "Kč") cur = "CZK";
+  else if (sym === "zł") cur = "PLN";
   return { price: price, currency: cur };
 }
 
