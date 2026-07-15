@@ -32,9 +32,19 @@
         <option value="price-desc">Цена: по убыванию</option>
         <option value="change-asc">Сильнее подешевели</option>
         <option value="change-desc">Сильнее подорожали</option>
+        <option value="custom">Мой порядок</option>
       </select>
       <select id="store" aria-label="Магазин"></select>
+      <button id="btn-select" title="Выбрать все видимые товары">Выбрать</button>
       <button id="btn-check" class="primary">Проверить все</button>
+    </div>
+    <div id="bulkbar" hidden>
+      <span id="bulk-count"></span>
+      <select id="bulk-folder" aria-label="Папка для выбранных"></select>
+      <button id="bulk-move">В папку</button>
+      <button id="bulk-check">Обновить</button>
+      <button id="bulk-delete">Не следить</button>
+      <button id="bulk-cancel">Отмена</button>
     </div>
     <div id="list"></div>
     <div id="empty" hidden>
@@ -45,9 +55,14 @@
 
   <aside id="detail" hidden>
     <div class="d-head">
-      <button class="icon-btn" id="d-refresh" title="Проверить цену сейчас" aria-label="Проверить цену сейчас">
-        <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M14 8.5a5.5 5.5 0 1 1-1.6-3.9M14 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      </button>
+      <div class="d-head-group">
+        <button class="icon-btn" id="d-fav" title="В избранное" aria-label="В избранное">
+          <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M8.5 2.4l1.9 3.8 4.2.6-3 3 .7 4.2-3.8-2-3.8 2 .7-4.2-3-3 4.2-.6z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="icon-btn" id="d-refresh" title="Проверить цену сейчас" aria-label="Проверить цену сейчас">
+          <svg width="17" height="17" viewBox="0 0 17 17" fill="none"><path d="M14 8.5a5.5 5.5 0 1 1-1.6-3.9M14 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
       <button class="icon-btn" id="d-close" title="Закрыть" aria-label="Закрыть">
         <svg width="15" height="15" viewBox="0 0 15 15" fill="none"><path d="M3 3l9 9M12 3l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
@@ -58,7 +73,10 @@
       <span id="d-price"></span>
       <span id="d-change" class="badge" hidden></span>
     </div>
-    <canvas id="d-chart"></canvas>
+    <div id="chart-wrap">
+      <canvas id="d-chart"></canvas>
+      <div id="chart-tip" hidden></div>
+    </div>
     <div id="d-note" class="muted"></div>
     <div class="d-grid">
       <label>Желаемая цена
