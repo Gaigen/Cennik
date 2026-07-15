@@ -4,7 +4,8 @@
  * Ценник — универсальный контент-скрипт: любой магазин.
  * Ищет цену слоями: JSON-LD (schema.org) → микроразметка → мета-теги →
  * JSON-состояние SPA (runParams, __NEXT_DATA__ и т.п.) → видимая цена в DOM.
- * Два последних слоя работают на «сложных» площадках вроде AliExpress и Temu.
+ * DOM-слой работает на любом сайте: цена — самая заметная возле заголовка,
+ * название — только из заголовка страницы (чужие товары не подхватываем).
  * Кнопка появляется, только если цена нашлась. На WB и Ozon не запускается.
  */
 
@@ -146,7 +147,7 @@
     }
     const og = document.querySelector('meta[property="og:title"]');
     const h1 = document.querySelector("h1");
-    const titleHint = (og && og.getAttribute("content")) || (h1 && h1.textContent) || "";
+    const titleHint = (h1 && h1.textContent) || (og && og.getAttribute("content")) || "";
     const picked = pickProduct(candidates, location.href, pagePaths, titleHint);
     if (!picked) return null;
     const title = picked.d.name ? String(picked.d.name) : (document.title || "").trim();
@@ -169,36 +170,53 @@
   }
 
   function pageTitle() {
-    const og = metaContent(["og:title"]);
-    if (og && og.trim()) return og.trim();
+    // живой h1 надёжнее: SPA часто не обновляют og:title при переходах
     const h1 = document.querySelector("h1");
     if (h1 && h1.textContent.trim()) return h1.textContent.trim();
+    const og = metaContent(["og:title"]);
+    if (og && og.trim()) return og.trim();
     return (document.title || "").trim();
   }
 
   // ---- слой 2: микроразметка schema.org (itemprop) ----
+  // Берём не первый попавшийся Product, а тот, чьё имя совпадает с
+  // заголовком страницы: в блоках «другие товары» разметка тоже бывает.
   function microdataProduct() {
     const scopes = document.querySelectorAll('[itemtype*="schema.org/Product"]');
+    const hint = normTitle(pageTitle());
+    let fallback = null;
+    let withPrice = 0;
     for (const scope of scopes) {
       const priceEl = scope.querySelector('[itemprop="price"]');
       if (!priceEl) continue;
-      const price = parseNum(priceEl.getAttribute("content") || priceEl.textContent);
-      if (price == null) continue;
+      const found = priceFromElement(priceEl);
+      if (!found || found.price == null) continue;
+      withPrice++;
       const curEl = scope.querySelector('[itemprop="priceCurrency"]');
       const nameEl = scope.querySelector('[itemprop="name"]');
-      return {
-        price: price,
-        currency: normCur(curEl && (curEl.getAttribute("content") || curEl.textContent)),
+      const cand = {
+        price: found.price,
+        currency: found.currency || normCur(curEl && (curEl.getAttribute("content") || curEl.textContent)),
         title: (nameEl && nameEl.textContent.trim()) || pageTitle()
       };
+      const name = normTitle(nameEl && nameEl.textContent);
+      if (name && hint && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return cand;
+      if (!fallback) fallback = cand;
     }
-    return null;
+    // ни одно имя не совпало — доверяем, только если Product с ценой один
+    return withPrice === 1 ? fallback : null;
   }
 
   // ---- слой 3: мета-теги og:price / product:price ----
   function metaProduct() {
     const price = parseNum(metaContent(["product:price:amount", "og:price:amount", "price"]));
     if (price == null) return null;
+    // SPA часто оставляют в meta данные «товара дня»: если og:title
+    // не совпадает с живым h1 — мета-тегам не верим
+    const og = normTitle(metaContent(["og:title"]));
+    const h1el = document.querySelector("h1");
+    const h1 = normTitle(h1el && h1el.textContent);
+    if (og && h1 && og.indexOf(h1) === -1 && h1.indexOf(og) === -1) return null;
     return {
       price: price,
       currency: normCur(metaContent(["product:price:currency", "og:price:currency", "priceCurrency"])),
@@ -292,31 +310,48 @@
     return null;
   }
 
-  // ---- слой 5: видимая цена в DOM (только AliExpress и Temu) ----
+  // ---- слой 5: видимая цена в DOM — работает на любом сайте ----
+  // Название берём только из заголовка страницы, а цену — самую «заметную»
+  // (крупный шрифт рядом с h1), пропуская блоки «похожие товары» и т.п.
+  function badSection(el) {
+    let node = el;
+    for (let i = 0; node && node.nodeType === 1 && i < 12; i++) {
+      const tag = node.localName;
+      if (tag === "nav" || tag === "footer" || tag === "header" || tag === "aside") return true;
+      const cls = ((node.getAttribute("class") || "") + " " + (node.id || "")).toLowerCase();
+      if (/related|similar|recommend|also-|alsobuy|upsell|cross-sell|carousel|slider|footer|header|menu|basket|cart|review|comment|history/.test(cls)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
   function domProduct() {
-    if (!hardShop()) return null;
-    const els = document.querySelectorAll('[class*="rice"], [itemprop="price"]');
+    const h1 = document.querySelector("h1");
+    if (!h1 && !hardShop()) return null; // без заголовка страница вряд ли товарная
+    const h1Top = h1 ? h1.getBoundingClientRect().top + window.scrollY : 0;
+    const els = document.querySelectorAll('[itemprop="price"], [class*="rice"], [class*="cost" i], [class*="amount" i]');
+    let best = null;
     for (const el of els) {
+      if (el.childElementCount > 5) continue; // ищем «листья», а не контейнеры
       const rect = el.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
-      const txt = (el.getAttribute("content") || el.textContent || "").replace(/\s+/g, " ").trim();
-      if (!txt || txt.length > 40) continue;
-      const m = txt.match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥)?/);
-      if (!m) continue;
-      const sym = m[1] || m[3];
-      if (!sym) continue;
-      const price = parseNum(m[2]);
-      if (price == null) continue;
-      let cur = null;
-      if (sym === "₽" || sym.indexOf("руб") === 0) cur = "RUB";
-      else if (sym.indexOf("$") !== -1) cur = "USD";
-      else if (sym === "€") cur = "EUR";
-      else if (sym === "₸") cur = "KZT";
-      else if (sym === "₴") cur = "UAH";
-      else if (sym === "¥") cur = "CNY";
-      return { price: price, currency: cur, title: pageTitle() };
+      const found = priceFromElement(el);
+      if (!found || !found.currency) continue; // без символа валюты не верим
+      if (badSection(el)) continue;
+      let score = 12;
+      try {
+        score = parseFloat(getComputedStyle(el).fontSize) || 12;
+      } catch (e) {
+        /* стили недоступны — базовый вес */
+      }
+      const top = rect.top + window.scrollY;
+      if (Math.abs(top - h1Top) < 900) score += 8; // цена рядом с заголовком
+      if (/old|origin|cross|was-|strike|prev/i.test(el.getAttribute("class") || "")) score -= 12;
+      if (el.closest("s, del, strike")) score -= 12;
+      if (!best || score > best.score) best = { score: score, found: found };
     }
-    return null;
+    if (!best) return null;
+    return { price: best.found.price, currency: best.found.currency, title: pageTitle() };
   }
 
   // ---------- пипетка цены ----------
@@ -328,22 +363,157 @@
   let pickTries = 0;
   let pickSent = false;
 
+  function symToCur(sym) {
+    if (!sym) return null;
+    if (sym === "₽" || sym.indexOf("руб") === 0) return "RUB";
+    if (sym.indexOf("$") !== -1) return "USD";
+    if (sym === "€") return "EUR";
+    if (sym === "₸") return "KZT";
+    if (sym === "₴") return "UAH";
+    if (sym === "¥") return "CNY";
+    if (sym === "Kč") return "CZK";
+    if (sym === "zł") return "PLN";
+    return null;
+  }
+
+  function normalizePriceText(txt) {
+    return String(txt || "")
+      .replace(/\u00a0/g, " ")
+      .replace(/,-/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function rawToPrice(raw) {
+    let r = raw.replace(/ /g, "");
+    const lastDot = r.lastIndexOf(".");
+    const lastCom = r.lastIndexOf(",");
+    if (lastDot !== -1 && lastCom !== -1) {
+      r = lastCom > lastDot ? r.replace(/\./g, "") : r.replace(/,/g, "");
+    } else if (/^\d{1,3}([.,]\d{3})+$/.test(r)) {
+      r = r.replace(/[.,]/g, "");
+    }
+    return parseNum(r);
+  }
+
+  function currencyNear(el) {
+    const scope = el.closest && el.closest('[itemtype*="schema.org/Product"], [itemtype*="Product"]');
+    if (!scope) return null;
+    const c = scope.querySelector('[itemprop="priceCurrency"]');
+    return normCur(c && (c.getAttribute("content") || c.textContent));
+  }
+
   function priceFromText(txt) {
-    const m = String(txt || "").replace(/\s+/g, " ").match(/(₽|руб\.?|US ?\$|\$|€|₸|₴|¥|Kč|zł)?\s?([\d ]+(?:[.,]\d{1,2})?)\s?(₽|руб\.?|US ?\$|\$|€|₸|₴|¥|Kč|zł)?/);
-    if (!m) return null;
-    const price = parseNum(m[2]);
-    if (price == null) return null;
-    const sym = m[1] || m[3] || "";
-    let cur = null;
-    if (sym === "₽" || sym.indexOf("руб") === 0) cur = "RUB";
-    else if (sym.indexOf("$") !== -1) cur = "USD";
-    else if (sym === "€") cur = "EUR";
-    else if (sym === "₸") cur = "KZT";
-    else if (sym === "₴") cur = "UAH";
-    else if (sym === "¥") cur = "CNY";
-    else if (sym === "Kč") cur = "CZK";
-    else if (sym === "zł") cur = "PLN";
-    return { price: price, currency: cur };
+    const s = normalizePriceText(txt);
+    if (!s) return null;
+    const symRe = "(?:₽|руб\\.?|US ?\\$|\\$|€|₸|₴|¥|Kč|zł)";
+    const best = { score: -999, price: null, currency: null };
+    const curInText = (function () {
+      const cm = s.match(new RegExp(symRe));
+      return cm ? symToCur(cm[0]) : null;
+    })();
+
+    function consider(price, currency, score, index) {
+      if (price == null || price <= 0) return;
+      const total = score - index / 200;
+      if (total > best.score) {
+        best.score = total;
+        best.price = price;
+        best.currency = currency;
+      }
+    }
+
+    // «2, 19 €» — целая и дробная часть в разных span (Billa и др.)
+    const splitEu = new RegExp("(\\d+)\\s*[,\\.]\\s*(\\d{2})\\s*(" + symRe + ")", "gi");
+    let sm;
+    while ((sm = splitEu.exec(s)) !== null) {
+      const before = s.slice(Math.max(0, sm.index - 14), sm.index).toLowerCase();
+      let score = 10;
+      if (/\b(1\s*kg|kg|100\s*g|pro)\s*$/.test(before)) score -= 20;
+      consider(parseNum(sm[1] + "." + sm[2]), symToCur(sm[3]), score, sm.index);
+    }
+
+    // «2 299 Kč» — пробел как разделитель тысяч (Kaufland CZ/SK и др.)
+    const spaced = /(\d{1,3}(?:\s\d{3})+(?:[.,]\d{1,2})?)/g;
+    let sp;
+    while ((sp = spaced.exec(s)) !== null) {
+      const after = s.slice(sp.index + sp[0].length, sp.index + sp[0].length + 12);
+      const cur =
+        curInText ||
+        (after.match(new RegExp(symRe)) ? symToCur(after.match(new RegExp(symRe))[0]) : null);
+      if (!cur) continue;
+      let score = 12;
+      const before = s.slice(Math.max(0, sp.index - 14), sp.index).toLowerCase();
+      if (/\b(1\s*kg|kg|100\s*g|pro)\s*$/.test(before)) score -= 20;
+      consider(rawToPrice(sp[1]), cur, score, sp.index);
+    }
+
+    const re = new RegExp(
+      "(" + symRe + ")?\\s?(\\d{1,3}(?:[ .]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)\\s?(" + symRe + ")?",
+      "gi"
+    );
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const cur = symToCur(m[1] || m[3]) || curInText;
+      if (!m[1] && !m[3] && !curInText) continue;
+      const raw = m[2].replace(/ /g, "");
+      const price = rawToPrice(m[2]);
+      let score = 0;
+      if (cur) score += 3;
+      if (/[.,]\d{2}$/.test(raw)) score += 6;
+      if (/\s\d{3}/.test(m[2])) score += 8;
+      const before = s.slice(Math.max(0, m.index - 14), m.index).toLowerCase();
+      if (/\b(1\s*kg|kg|100\s*g|pro)\s*$/.test(before)) score -= 20;
+      if (cur && price < 100 && !/[.,]\d{2}$/.test(raw) && !/\s\d{3}/.test(m[2])) score -= 8;
+      consider(price, cur, score, m.index);
+    }
+
+    return best.price != null ? { price: best.price, currency: best.currency } : null;
+  }
+
+  // Kaufland и др.: «2» и «299,- Kč» в соседних span — склеиваем.
+  function textWithSiblings(el) {
+    let txt = normalizePriceText(el.textContent);
+    let prev = el.previousElementSibling;
+    for (let i = 0; i < 4 && prev; i++) {
+      const pt = normalizePriceText(prev.textContent);
+      if (!pt) {
+        prev = prev.previousElementSibling;
+        continue;
+      }
+      if (/^\d{1,3}$/.test(pt) || (/^[\d\s,.-]+$/.test(pt) && pt.length <= 10 && !/(?:Kč|€|₽|руб|\$)/.test(pt))) {
+        txt = pt + " " + txt;
+        prev = prev.previousElementSibling;
+      } else {
+        break;
+      }
+    }
+    return txt;
+  }
+
+  function priceFromElement(el) {
+    if (!el) return null;
+    let node = el;
+    let fallback = null;
+    for (let i = 0; node && node.nodeType === 1 && i < 6; i++) {
+      const attr = node.getAttribute && node.getAttribute("content");
+      if (attr != null && String(attr).trim() !== "") {
+        const p = parseNum(attr);
+        if (p != null) return { price: p, currency: currencyNear(node) };
+      }
+      const txt = textWithSiblings(node);
+      if (txt.length > 0 && txt.length <= 120) {
+        const found = priceFromText(txt);
+        if (found) {
+          if (found.currency) return found;
+          const cur = currencyNear(node);
+          if (cur) return { price: found.price, currency: cur };
+          if (!fallback) fallback = found;
+        }
+      }
+      node = node.parentElement;
+    }
+    return fallback;
   }
 
   function cssPath(el) {
@@ -386,7 +556,7 @@
     hl.style.left = r.left + "px";
     hl.style.width = r.width + "px";
     hl.style.height = r.height + "px";
-    const found = priceFromText(el.textContent);
+    const found = priceFromElement(el);
     pickBox.children[1].textContent = found
       ? "Цена: " + found.price + (found.currency ? " " + found.currency : "") + " — кликни, чтобы следить (Esc — отмена)"
       : "Наведи на цену и кликни (Esc — отмена)";
@@ -398,7 +568,7 @@
     e.stopPropagation();
     const el = pickTarget;
     if (!el) return;
-    const found = priceFromText(el.getAttribute("content") || el.textContent);
+    const found = priceFromElement(el);
     if (!found) {
       pickBox.children[1].textContent = "Не вижу здесь числа — кликни точнее по цене";
       return;
@@ -463,6 +633,23 @@
       startPicker();
       return Promise.resolve(true);
     }
+    if (msg && msg.type === "readPrice") {
+      // фоновая проверка SPA: страница открыта в фоновой вкладке — читаем цену
+      let found = null;
+      if (msg.pickSel) {
+        try {
+          const el = document.querySelector(msg.pickSel);
+          found = el ? priceFromElement(el) : null;
+        } catch (e) {
+          found = null;
+        }
+      }
+      if (!found) {
+        const p = findProduct();
+        if (p) found = { price: p.price, currency: p.currency || null };
+      }
+      return Promise.resolve(found || null);
+    }
     return undefined;
   });
 
@@ -483,7 +670,7 @@
         } catch (e) {
           el = null;
         }
-        const found = el && priceFromText(el.getAttribute("content") || el.textContent);
+        const found = el && priceFromElement(el);
         if (!found) return;
         pickSent = true;
         browser.runtime
