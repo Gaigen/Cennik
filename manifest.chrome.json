@@ -27,20 +27,20 @@
 	"content_scripts": [
 		{
 			"matches": ["*://*.wildberries.ru/*"],
-			"js": ["lib/browser-polyfill.min.js", "lib/i18n.js", "content/wb.js"],
+			"js": ["lib/browser-polyfill.min.js", "lib/i18n.js", "content/widget-dom.js", "content/wb.js"],
 			"css": ["content/wb.css"],
 			"run_at": "document_idle"
 		},
 		{
 			"matches": ["*://*.ozon.ru/*"],
-			"js": ["lib/browser-polyfill.min.js", "lib/i18n.js", "content/ozon.js"],
+			"js": ["lib/browser-polyfill.min.js", "lib/i18n.js", "content/widget-dom.js", "content/ozon.js"],
 			"css": ["content/wb.css"],
 			"run_at": "document_idle"
 		},
 		{
 			"matches": ["<all_urls>"],
 			"exclude_matches": ["*://*.wildberries.ru/*", "*://*.ozon.ru/*"],
-			"js": ["lib/browser-polyfill.min.js", "lib/i18n.js", "content/generic.js"],
+			"js": ["lib/browser-polyfill.min.js", "lib/i18n.js", "content/widget-dom.js", "content/generic.js"],
 			"css": ["content/wb.css"],
 			"run_at": "document_idle"
 		}

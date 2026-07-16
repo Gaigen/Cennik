@@ -32,17 +32,10 @@
 
   function mount(nmId) {
     removeWidget();
-    root = document.createElement("div");
-    root.id = "cennik-widget";
-    root.innerHTML =
-      '<svg viewBox="0 0 26 26" fill="none" aria-hidden="true">' +
-      '<rect x="1" y="1" width="24" height="24" rx="7" fill="#2783DE"/>' +
-      '<path d="M7 15.5 11 11l3 3 5-6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
-      "</svg>" +
-      '<button type="button">' + t("trackPriceBtn") + "</button>";
+    const widget = cennikCreateWidget(t("trackPriceBtn"));
+    root = widget.root;
+    const btn = widget.btn;
     document.documentElement.appendChild(root);
-
-    const btn = root.querySelector("button");
 
     function setDone(text) {
       btn.disabled = true;

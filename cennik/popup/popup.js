@@ -123,7 +123,17 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", fun
   }
 });
 
-function sparkSvg(item) {
+function svgEl(name, attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+  if (attrs) {
+    Object.keys(attrs).forEach(function (key) {
+      el.setAttribute(key, attrs[key]);
+    });
+  }
+  return el;
+}
+
+function renderSpark(item) {
   const pts = (item.history || []).slice(-30);
   const w = 48;
   const h = 24;
@@ -148,19 +158,34 @@ function sparkSvg(item) {
       })
       .join(" ");
   }
-  return (
-    '<svg class="spark" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '">' +
-    '<polyline points="' + points + '" fill="none" stroke="' + color +
-    '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  const svg = svgEl("svg", {
+    class: "spark",
+    width: String(w),
+    height: String(h),
+    viewBox: "0 0 " + w + " " + h
+  });
+  svg.appendChild(
+    svgEl("polyline", {
+      points: points,
+      fill: "none",
+      stroke: color,
+      "stroke-width": "1.8",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
+    })
   );
+  return svg;
 }
 
-function chartSvg(item) {
+function renderChart(item) {
   const pts = (item.history || []).slice(-60);
   const w = 316;
   const h = 148;
   if (pts.length < 2) {
-    return '<div class="bar-note">' + t("chartOnePoint") + "</div>";
+    const note = document.createElement("div");
+    note.className = "bar-note";
+    note.textContent = t("chartOnePoint");
+    return note;
   }
   const vals = pts.map((x) => x.p);
   const min = Math.min.apply(null, vals);
@@ -179,17 +204,38 @@ function chartSvg(item) {
   const last = coords[coords.length - 1];
   const area =
     "M" + line + " L" + last[0].toFixed(1) + "," + (h - 4) + " 8," + (h - 4) + " Z";
-  return (
-    '<svg width="100%" height="' + h + '" viewBox="0 0 ' + w + " " + h +
-    '" preserveAspectRatio="none" aria-label="' + t("chartAria") + '">' +
-    '<line x1="0" y1="38" x2="' + w + '" y2="38" stroke="' + grid + '"/>' +
-    '<line x1="0" y1="76" x2="' + w + '" y2="76" stroke="' + grid + '"/>' +
-    '<line x1="0" y1="114" x2="' + w + '" y2="114" stroke="' + grid + '"/>' +
-    '<path d="' + area + '" fill="' + areaFill + '"/>' +
-    '<polyline points="' + line + '" fill="none" stroke="#2783DE" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="4" fill="#2783DE" stroke="' + dotStroke + '" stroke-width="1.6"/>' +
-    "</svg>"
+  const svg = svgEl("svg", {
+    width: "100%",
+    height: String(h),
+    viewBox: "0 0 " + w + " " + h,
+    preserveAspectRatio: "none",
+    "aria-label": t("chartAria")
+  });
+  svg.appendChild(svgEl("line", { x1: "0", y1: "38", x2: String(w), y2: "38", stroke: grid }));
+  svg.appendChild(svgEl("line", { x1: "0", y1: "76", x2: String(w), y2: "76", stroke: grid }));
+  svg.appendChild(svgEl("line", { x1: "0", y1: "114", x2: String(w), y2: "114", stroke: grid }));
+  svg.appendChild(svgEl("path", { d: area, fill: areaFill }));
+  svg.appendChild(
+    svgEl("polyline", {
+      points: line,
+      fill: "none",
+      stroke: "#2783DE",
+      "stroke-width": "2.2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
+    })
   );
+  svg.appendChild(
+    svgEl("circle", {
+      cx: last[0].toFixed(1),
+      cy: last[1].toFixed(1),
+      r: "4",
+      fill: "#2783DE",
+      stroke: dotStroke,
+      "stroke-width": "1.6"
+    })
+  );
+  return svg;
 }
 
 async function load() {
@@ -251,7 +297,7 @@ function renderMain() {
     right.appendChild(el("span", "delta " + cls, txt));
 
     const sparkWrap = el("span", "spark-wrap");
-    sparkWrap.innerHTML = sparkSvg(item);
+    sparkWrap.replaceChildren(renderSpark(item));
 
     row.appendChild(mid);
     row.appendChild(right);
@@ -307,7 +353,7 @@ function openDetail(id) {
   $("#d-target").value = item.target != null ? String(item.target) : "";
   renderTargetBar(item);
 
-  $("#d-chart").innerHTML = chartSvg(item);
+  $("#d-chart").replaceChildren(renderChart(item));
   const h = item.history || [];
   const vals = h.map((x) => x.p);
   $("#d-chart-note").textContent = t("samples", h.length);

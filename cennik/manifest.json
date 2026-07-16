@@ -7,10 +7,13 @@
 	"browser_specific_settings": {
 		"gecko": {
 			"id": "cennik@extension",
-			"strict_min_version": "115.0",
+			"strict_min_version": "140.0",
 			"data_collection_permissions": {
 				"required": ["none"]
 			}
+		},
+		"gecko_android": {
+			"strict_min_version": "142.0"
 		}
 	},
 	"icons": {
@@ -39,20 +42,20 @@
 	"content_scripts": [
 		{
 			"matches": ["*://*.wildberries.ru/*"],
-			"js": ["lib/i18n.js", "content/wb.js"],
+			"js": ["lib/i18n.js", "content/widget-dom.js", "content/wb.js"],
 			"css": ["content/wb.css"],
 			"run_at": "document_idle"
 		},
 		{
 			"matches": ["*://*.ozon.ru/*"],
-			"js": ["lib/i18n.js", "content/ozon.js"],
+			"js": ["lib/i18n.js", "content/widget-dom.js", "content/ozon.js"],
 			"css": ["content/wb.css"],
 			"run_at": "document_idle"
 		},
 		{
 			"matches": ["<all_urls>"],
 			"exclude_matches": ["*://*.wildberries.ru/*", "*://*.ozon.ru/*"],
-			"js": ["lib/i18n.js", "content/generic.js"],
+			"js": ["lib/i18n.js", "content/widget-dom.js", "content/generic.js"],
 			"css": ["content/wb.css"],
 			"run_at": "document_idle"
 		}
