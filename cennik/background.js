@@ -1180,21 +1180,21 @@ async function addItem(msg) {
   });
 }
 
-async function setupAlarm() {
+async function setupAlarm(opts) {
   const { settings } = await getAll();
   await browser.alarms.clear(ALARM);
-  browser.alarms.create(ALARM, {
-    periodInMinutes: settings.intervalMin,
-    delayInMinutes: 1
-  });
+  const alarm = { periodInMinutes: settings.intervalMin };
+  if (opts && opts.delayFirst) alarm.delayInMinutes = 1;
+  browser.alarms.create(ALARM, alarm);
 }
 
 browser.alarms.onAlarm.addListener((a) => {
   if (a.name === ALARM) checkAll();
 });
-browser.runtime.onInstalled.addListener(() => setupAlarm());
+browser.runtime.onInstalled.addListener((details) => {
+  setupAlarm({ delayFirst: details.reason === "install" });
+});
 browser.runtime.onStartup.addListener(() => setupAlarm());
-setupAlarm();
 
 (async function resumePendingChecks() {
   await closeOrphanTabs();
