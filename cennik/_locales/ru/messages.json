@@ -230,5 +230,9 @@
   "notifDropPct": { "message": "📉 Минус $1%: $2 → $3" },
   "notifDrop": { "message": "📉 Цена упала: $1 → $2" },
   "tgTestMsg": { "message": "✅ Cennik на связи. Уведомления будут приходить сюда." },
-  "productDefault": { "message": "Товар $1" }
+  "tgWebhookBusy": { "message": "У бота настроен webhook. Открой в браузере https://api.telegram.org/bot<ТОКЕН>/deleteWebhook и попробуй снова." },
+  "productDefault": { "message": "Товар $1" },
+  "wbDestLabel": { "message": "WB: код региона (dest)" },
+  "wbDestHint": { "message": "Открой wildberries.ru → F12 → Network → фильтр detail → в запросе к card.wb.ru скопируй параметр dest." },
+  "wbDestPh": { "message": "-1257786" }
 }

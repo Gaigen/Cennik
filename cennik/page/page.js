@@ -10,7 +10,8 @@ const DEFAULTS = {
   tgChatId: "",
   tgName: "",
   theme: "auto",
-  folders: []
+  folders: [],
+  wbDest: "-1257786"
 };
 
 let items = [];
@@ -746,9 +747,16 @@ function renderDetail() {
   }
 }
 
+function renderWbDest() {
+  const inp = $("#wb-dest");
+  if (!inp || document.activeElement === inp) return;
+  inp.value = settings.wbDest || "-1257786";
+}
+
 function renderAll() {
   applyTheme();
   renderSidebar();
+  renderWbDest();
   renderStoreFilter();
   renderList();
   renderDetail();
@@ -785,6 +793,11 @@ $("#sort").addEventListener("change", renderList);
 $("#store").addEventListener("change", renderList);
 
 $("#btn-add-folder").addEventListener("click", addFolder);
+$("#wb-dest").addEventListener("change", async function () {
+  const v = $("#wb-dest").value.trim();
+  settings.wbDest = v || "-1257786";
+  await bgUpdateSettings({ wbDest: settings.wbDest });
+});
 $("#new-folder").addEventListener("keydown", function (e) {
   if (e.key === "Enter") addFolder();
 });

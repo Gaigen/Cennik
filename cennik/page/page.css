@@ -70,6 +70,10 @@ input:focus, select:focus { border-color: var(--accent); }
 #btn-add-folder { width: 34px; flex: none; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
 #btn-add-folder:hover { border-color: var(--accent); color: var(--accent); }
 .side-foot { color: var(--muted); font-size: 12px; padding: 0 6px; }
+.side-wb { padding: 10px 6px 0; border-top: 1px solid var(--border); margin-top: 8px; }
+.side-wb-label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.side-wb-label input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; font-size: 12px; background: var(--panel); color: var(--text); }
+.side-hint { font-size: 11px; margin: 6px 0 0; line-height: 1.35; }
 
 /* main */
 #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }

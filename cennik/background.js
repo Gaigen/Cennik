@@ -7,7 +7,8 @@ const DEFAULTS = {
   notifyPctDrop: 0,
   tgToken: "",
   tgChatId: "",
-  tgName: ""
+  tgName: "",
+  wbDest: "-1257786"
 };
 
 const ALARM = "cennik-check";
@@ -56,15 +57,18 @@ async function fetchWithTimeout(url, opts, ms) {
   }
 }
 
-function wbCardUrl(nmId) {
+function wbCardUrl(nmId, settings) {
+  const dest = (settings && settings.wbDest) || "-1257786";
   return (
-    "https://card.wb.ru/cards/v4/detail?appType=1&curr=rub&dest=-1257786&spp=30&nm=" +
+    "https://card.wb.ru/cards/v4/detail?appType=1&curr=rub&dest=" +
+    encodeURIComponent(dest) +
+    "&spp=30&nm=" +
     encodeURIComponent(nmId)
   );
 }
 
-async function fetchWb(nmId) {
-  const res = await fetchWithTimeout(wbCardUrl(nmId), {}, CHECK_TIMEOUT_MS);
+async function fetchWb(nmId, settings) {
+  const res = await fetchWithTimeout(wbCardUrl(nmId, settings), {}, CHECK_TIMEOUT_MS);
   if (!res.ok) throw new Error("WB API HTTP " + res.status);
   const data = await res.json();
   const products =
@@ -664,14 +668,14 @@ function pickedFromDoc(doc, pickSel) {
   return { price: found.price, currency: found.currency, title: null };
 }
 
-function fetchInfo(item) {
+function fetchInfo(item, settings) {
   if (item.source === "ozon") {
     return fetchOzon(item.pid).catch(function () {
       return fetchViaTab(item.url, null);
     });
   }
   if (item.source === "web") return fetchWeb(item.url, item.pickSel, item.needsTab);
-  return fetchWb(item.nmId);
+  return fetchWb(item.nmId, settings);
 }
 
 async function notifyAll(settings, title, message, url) {
@@ -700,6 +704,10 @@ browser.notifications.onClicked.addListener((id) => {
   browser.notifications.clear(id);
 });
 
+browser.notifications.onClosed.addListener(function (id) {
+  notifUrls.delete(id);
+});
+
 async function tgSend(settings, text) {
   if (!settings.tgToken || !settings.tgChatId) return false;
   try {
@@ -725,7 +733,14 @@ async function tgDetect(token) {
   const res = await fetch("https://api.telegram.org/bot" + token + "/getUpdates");
   if (!res.ok) return { ok: false, error: t("errTgTokenHttp", res.status) };
   const data = await res.json();
-  if (!data.ok) return { ok: false, error: t("errTgToken") };
+  if (!data.ok) {
+    return {
+      ok: false,
+      error: data.error_code === 409
+        ? t("tgWebhookBusy")
+        : (data.description || t("errTgToken"))
+    };
+  }
   const updates = (data.result || []).slice().reverse();
   for (const u of updates) {
     const chat = u.message && u.message.chat;
@@ -762,7 +777,13 @@ function pctDropHit(settings, prev, price) {
 }
 
 function applyPrice(item, settings, info, notes) {
-  const prev = item.lastPrice;
+  const currencyChanged =
+    Boolean(info.currency && item.currency && info.currency !== item.currency);
+  if (currencyChanged) {
+    item.history = [];
+    item.notifiedPrice = null;
+  }
+  const prev = currencyChanged ? null : item.lastPrice;
   if (info.currency && info.currency !== item.currency) item.currency = info.currency;
   if (info.viaTab) item.needsTab = true;
   item.lastChecked = Date.now();
@@ -882,7 +903,7 @@ function queueCheck(item, settings, force) {
         return x.id === id;
       });
       if (!fresh || (fresh.paused && !force)) return false;
-      const info = await fetchInfo(fresh);
+      const info = await fetchInfo(fresh, settings);
       if (!info || info.price == null) throw new Error("errNoPrice");
       return (await applyResult(id, settings, info)) === "changed";
     } catch (e) {
@@ -970,6 +991,7 @@ async function addItem(msg) {
         : "https://www.wildberries.ru/catalog/" + pid + "/detail.aspx");
   }
 
+  const { settings } = await getAll();
   let price = msg.priceHint != null ? msg.priceHint : null;
   let title = msg.titleHint || (source === "web" ? url : t("productDefault", pid));
   let currency = msg.currencyHint || null;
@@ -982,7 +1004,7 @@ async function addItem(msg) {
   };
   if (source === "ozon") draft.pid = pid;
   if (source === "wb") draft.nmId = pid;
-  const info = await fetchInfo(draft).catch(function () {
+  const info = await fetchInfo(draft, settings).catch(function () {
     return null;
   });
   if (info) {

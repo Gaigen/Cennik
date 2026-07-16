@@ -8,7 +8,8 @@ const DEFAULTS = {
   tgChatId: "",
   tgName: "",
   theme: "auto",
-  notifyPctDrop: 0
+  notifyPctDrop: 0,
+  wbDest: "-1257786"
 };
 
 let items = [];

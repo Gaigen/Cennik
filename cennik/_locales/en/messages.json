@@ -230,5 +230,9 @@
   "notifDropPct": { "message": "📉 −$1%: $2 → $3" },
   "notifDrop": { "message": "📉 Price dropped: $1 → $2" },
   "tgTestMsg": { "message": "✅ Cennik is connected. Alerts will arrive here." },
-  "productDefault": { "message": "Product $1" }
+  "tgWebhookBusy": { "message": "The bot has a webhook set. Open https://api.telegram.org/bot<TOKEN>/deleteWebhook in the browser, then try again." },
+  "productDefault": { "message": "Product $1" },
+  "wbDestLabel": { "message": "WB region (dest)" },
+  "wbDestHint": { "message": "Open wildberries.ru → F12 → Network → filter detail → in the card.wb.ru request copy the dest parameter." },
+  "wbDestPh": { "message": "-1257786" }
 }
