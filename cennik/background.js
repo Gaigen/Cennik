@@ -1,12 +1,5 @@
 "use strict";
 
-/*
- * Ценник — фоновый скрипт.
- * Периодически проверяет цены через API Wildberries и Ozon,
- * а для остальных магазинов — через разметку schema.org (JSON-LD),
- * ведёт локальную историю и шлёт уведомления (браузер + Telegram).
- */
-
 const DEFAULTS = {
   intervalMin: 180,
   browserNotif: true,
@@ -21,8 +14,6 @@ const ALARM = "cennik-check";
 const CHECK_TIMEOUT_MS = 20000;
 let checkPromise = null;
 const notifUrls = new Map();
-
-// ---------- storage ----------
 
 async function getAll() {
   const raw = await browser.storage.local.get({ items: [], settings: {} });
@@ -39,18 +30,31 @@ function saveItems(items) {
 function fmt(p, cur) {
   const c = cur || "RUB";
   try {
-    return new Intl.NumberFormat("ru-RU", {
+    return new Intl.NumberFormat(fmtLocale(), {
       style: "currency",
       currency: c,
       minimumFractionDigits: 0,
       maximumFractionDigits: 2
     }).format(p);
   } catch (e) {
-    return new Intl.NumberFormat("ru-RU").format(p) + " " + c;
+    return new Intl.NumberFormat(fmtLocale()).format(p) + " " + c;
   }
 }
 
-// ---------- Wildberries ----------
+async function fetchWithTimeout(url, opts, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(function () {
+    ctrl.abort();
+  }, ms);
+  try {
+    return await fetch(url, Object.assign({}, opts || {}, { signal: ctrl.signal }));
+  } catch (e) {
+    if (e && e.name === "AbortError") throw new Error("errTimeout");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function wbCardUrl(nmId) {
   return (
@@ -60,7 +64,7 @@ function wbCardUrl(nmId) {
 }
 
 async function fetchWb(nmId) {
-  const res = await fetch(wbCardUrl(nmId));
+  const res = await fetchWithTimeout(wbCardUrl(nmId), {}, CHECK_TIMEOUT_MS);
   if (!res.ok) throw new Error("WB API HTTP " + res.status);
   const data = await res.json();
   const products =
@@ -84,8 +88,6 @@ async function fetchWb(nmId) {
   };
 }
 
-// ---------- Ozon ----------
-
 function ozonApiUrl(pid) {
   return (
     "https://www.ozon.ru/api/composer-api.bx/page/json/v2?url=" +
@@ -99,13 +101,12 @@ function parseRubles(v) {
   return digits ? parseInt(digits, 10) : null;
 }
 
-// Запрос идёт из браузера с куками пользователя (credentials: include),
-// поэтому антибот Ozon обычно не мешает.
+// Ozon: fetch from the browser with user cookies.
 async function fetchOzon(pid) {
-  const res = await fetch(ozonApiUrl(pid), {
+  const res = await fetchWithTimeout(ozonApiUrl(pid), {
     credentials: "include",
     headers: { Accept: "application/json" }
-  });
+  }, CHECK_TIMEOUT_MS);
   if (!res.ok) throw new Error("Ozon API HTTP " + res.status);
   const data = await res.json();
   const widgets = (data && data.widgetStates) || {};
@@ -136,8 +137,6 @@ async function fetchOzon(pid) {
   }
   return { price: price, title: title };
 }
-
-// ---------- любой магазин: schema.org / JSON-LD ----------
 
 function parseNum(v) {
   if (v == null) return null;
@@ -210,8 +209,7 @@ function productIdFromNode(d) {
   return ids;
 }
 
-// Выбирает ноду, относящуюся именно к этой странице: SPA-магазины часто
-// кладут в серверный HTML разметку чужого товара («товар дня» и т.п.).
+// Pick the Product node for this page (SPAs may embed unrelated products).
 function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
   const prods = [];
   for (const d of candidates) {
@@ -234,11 +232,9 @@ function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
       if (productIdFromNode(p.d).indexOf(pid) !== -1) return p;
     }
   }
-  // 1) у ноды указан url именно этой страницы
   for (const p of prods) {
     if (productUrls(p.d).some(matchesPage)) return p;
   }
-  // 2) имя ноды совпадает с заголовком страницы
   const hint = normTitle(titleHint);
   if (hint) {
     for (const p of prods) {
@@ -246,15 +242,12 @@ function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
       if (name && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return p;
     }
   }
-  // 3) без url — только если такая нода одна
   const noUrl = prods.filter(function (p) {
     return productUrls(p.d).length === 0;
   });
   if (noUrl.length === 1) return noUrl[0];
   return null;
 }
-
-// ---------- запасные слои: микроразметка, мета-теги, JSON-состояние ----------
 
 function normCur(cur) {
   if (!cur) return null;
@@ -263,8 +256,6 @@ function normCur(cur) {
   return /^[A-Z]{3}$/.test(c) ? c : null;
 }
 
-// Берём не первый попавшийся Product, а тот, чьё имя совпадает с
-// заголовком страницы: в блоках «другие товары» разметка тоже бывает.
 function microdataProduct(doc, titleHint) {
   const scopes = doc.querySelectorAll('[itemtype*="schema.org/Product"]');
   const hint = normTitle(titleHint);
@@ -287,7 +278,6 @@ function microdataProduct(doc, titleHint) {
     if (name && hint && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return cand;
     if (!fallback) fallback = cand;
   }
-  // ни одно имя не совпало — доверяем, только если Product с ценой один
   return withPrice === 1 ? fallback : null;
 }
 
@@ -309,7 +299,6 @@ function metaProduct(doc, titleHint) {
   };
 }
 
-// Ищет цену в больших JSON-состояниях SPA-магазинов (__NEXT_DATA__ и т.п.).
 function scanState(rootObj, fallbackTitle) {
   let best = null;
   let title = null;
@@ -390,14 +379,14 @@ function productFromDoc(doc, pageUrl) {
     try {
       collect(JSON.parse(node.textContent));
     } catch (e) {
-      /* битый JSON — пропускаем */
+      /* invalid JSON */
     }
   }
   const pagePaths = [];
   try {
     pagePaths.push(cleanPath(new URL(pageUrl).pathname));
   } catch (e) {
-    /* некорректный url — сверяем только canonical */
+    /* invalid page URL */
   }
   const canonical = doc.querySelector('link[rel="canonical"]');
   if (canonical) {
@@ -406,7 +395,7 @@ function productFromDoc(doc, pageUrl) {
       try {
         pagePaths.push(cleanPath(new URL(href, pageUrl).pathname));
       } catch (e) {
-        /* кривой canonical — игнорируем */
+        /* invalid canonical */
       }
     }
   }
@@ -436,17 +425,14 @@ function normalizeWebUrl(raw) {
   return q ? out + "?" + q : out;
 }
 
-// Скачиваем HTML страницы товара с куками пользователя
-// и достаём цену из JSON-LD — работает для большинства магазинов.
 async function fetchGeneric(url, pickSel) {
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     credentials: "include",
     headers: { Accept: "text/html" }
-  });
+  }, CHECK_TIMEOUT_MS);
   if (!res.ok) throw new Error("HTTP " + res.status);
   const html = await res.text();
   const doc = new DOMParser().parseFromString(html, "text/html");
-  // приоритет — элемент, выбранный пипеткой
   if (pickSel) {
     const found = pickedFromDoc(doc, pickSel);
     if (found) return found;
@@ -454,13 +440,8 @@ async function fetchGeneric(url, pickSel) {
   return productFromDoc(doc, url);
 }
 
-// ---------- фоновая вкладка для SPA-магазинов ----------
-// Если серверный HTML — пустой каркас (Kaufland и т.п.), открываем товар
-// в фоновой вкладке без фокуса, даём JS отрисовать страницу,
-// читаем цену через контент-скрипт и закрываем вкладку.
-// Вкладки открываются строго по одной (очередь).
-
-const TAB_FETCH_MS = 25000;
+// SPA fallback: open the product in a background tab (one at a time).
+const TAB_FETCH_MS = 45000;
 let tabQueue = Promise.resolve();
 
 function sleep(ms) {
@@ -476,35 +457,45 @@ function fetchViaTab(url, pickSel) {
 }
 
 async function tabFetchNow(url, pickSel) {
-  if (navigator.onLine === false) throw new Error("Нет сети");
+  if (navigator.onLine === false) throw new Error("errNoNetwork");
   const tab = await browser.tabs.create({ url: url, active: false });
   const started = Date.now();
   try {
     while (Date.now() - started < TAB_FETCH_MS) {
       await sleep(2000);
+      try {
+        await browser.tabs.get(tab.id);
+      } catch (e) {
+        throw new Error("errNoPricePage");
+      }
       let found = null;
       try {
         found = await browser.tabs.sendMessage(tab.id, { type: "readPrice", pickSel: pickSel || null });
       } catch (e) {
-        found = null; // контент-скрипт ещё не загрузился
+        found = null;
       }
       if (found && found.price != null) {
         return { price: found.price, currency: found.currency || null, title: null };
       }
     }
-    throw new Error("Страница не отдала цену");
+    throw new Error("errNoPricePage");
   } finally {
     browser.tabs.remove(tab.id).catch(function () {});
   }
 }
 
-// Сначала лёгкий запрос HTML, при неудаче — фоновая вкладка.
-async function fetchWeb(url, pickSel) {
-  try {
-    return await withTimeout(fetchGeneric(url, pickSel), CHECK_TIMEOUT_MS);
-  } catch (e) {
-    return fetchViaTab(url, pickSel);
+async function fetchWeb(url, pickSel, needsTab) {
+  if (!needsTab) {
+    try {
+      const info = await fetchGeneric(url, pickSel);
+      if (info && info.price != null) return info;
+    } catch (e) {
+      /* network/HTTP/timeout — fall through to tab */
+    }
   }
+  const found = await fetchViaTab(url, pickSel);
+  if (found) found.viaTab = true;
+  return found;
 }
 
 function symToCur(sym) {
@@ -547,7 +538,7 @@ function currencyNear(el) {
   return normCur(c && (c.getAttribute("content") || c.textContent));
 }
 
-// Число и валюта из текста вида «1 234,56 ₽» / «US $12.30» / «2, 19 €» / «2 299,- Kč».
+// "1 234,56 ₽", "US $12.30", "2, 19 €", "2 299,- Kč"
 function priceFromText(txt) {
   const s = normalizePriceText(txt);
   if (!s) return null;
@@ -660,7 +651,6 @@ function priceFromElement(el) {
   return fallback;
 }
 
-// Цена из элемента, выбранного пипеткой (CSS-путь сохранён в товаре).
 function pickedFromDoc(doc, pickSel) {
   let el = null;
   try {
@@ -675,12 +665,14 @@ function pickedFromDoc(doc, pickSel) {
 }
 
 function fetchInfo(item) {
-  if (item.source === "ozon") return withTimeout(fetchOzon(item.pid), CHECK_TIMEOUT_MS);
-  if (item.source === "web") return fetchWeb(item.url, item.pickSel);
-  return withTimeout(fetchWb(item.nmId), CHECK_TIMEOUT_MS);
+  if (item.source === "ozon") {
+    return fetchOzon(item.pid).catch(function () {
+      return fetchViaTab(item.url, null);
+    });
+  }
+  if (item.source === "web") return fetchWeb(item.url, item.pickSel, item.needsTab);
+  return fetchWb(item.nmId);
 }
-
-// ---------- уведомления ----------
 
 async function notifyAll(settings, title, message, url) {
   if (settings.browserNotif) {
@@ -693,7 +685,7 @@ async function notifyAll(settings, title, message, url) {
       });
       if (url) notifUrls.set(id, url);
     } catch (e) {
-      /* уведомления могут быть запрещены системой — не падаем */
+      /* notifications may be disabled by the OS */
     }
   }
   await tgSend(settings, title + "\n" + message + (url ? "\n" + url : ""));
@@ -707,8 +699,6 @@ browser.notifications.onClicked.addListener((id) => {
   }
   browser.notifications.clear(id);
 });
-
-// ---------- Telegram (напрямую через бота пользователя) ----------
 
 async function tgSend(settings, text) {
   if (!settings.tgToken || !settings.tgChatId) return false;
@@ -731,13 +721,11 @@ async function tgSend(settings, text) {
   }
 }
 
-// Определяем chat_id: пользователь шлёт своему боту /start,
-// мы забираем чат из getUpdates.
 async function tgDetect(token) {
   const res = await fetch("https://api.telegram.org/bot" + token + "/getUpdates");
-  if (!res.ok) return { ok: false, error: "Токен не принят (HTTP " + res.status + ")" };
+  if (!res.ok) return { ok: false, error: t("errTgTokenHttp", res.status) };
   const data = await res.json();
-  if (!data.ok) return { ok: false, error: "Токен не принят" };
+  if (!data.ok) return { ok: false, error: t("errTgToken") };
   const updates = (data.result || []).slice().reverse();
   for (const u of updates) {
     const chat = u.message && u.message.chat;
@@ -745,22 +733,20 @@ async function tgDetect(token) {
       return {
         ok: true,
         chatId: String(chat.id),
-        name: chat.username ? "@" + chat.username : chat.first_name || "чат " + chat.id
+        name: chat.username ? "@" + chat.username : chat.first_name || t("tgChat", chat.id)
       };
     }
   }
   return {
     ok: false,
-    error: "Сообщений не видно. Отправь своему боту /start и нажми ещё раз."
+    error: t("errTgNoStart")
   };
 }
-
-// ---------- проверка цен ----------
 
 function withTimeout(promise, ms) {
   return new Promise(function (resolve, reject) {
     const t = setTimeout(function () {
-      reject(new Error("Таймаут запроса"));
+      reject(new Error("errTimeout"));
     }, ms);
     promise.then(
       function (v) { clearTimeout(t); resolve(v); },
@@ -769,21 +755,20 @@ function withTimeout(promise, ms) {
   });
 }
 
-// Порог «уведомлять при падении на N%» из настроек.
 function pctDropHit(settings, prev, price) {
   const pct = Number(settings.notifyPctDrop) || 0;
   if (pct <= 0 || prev == null || !prev) return false;
   return ((prev - price) / prev) * 100 >= pct;
 }
 
-// Проверяет один товар. Мутирует item, сохранение — на вызывающем.
-async function checkItem(item, settings, presetInfo) {
-  const info = presetInfo || (await fetchInfo(item));
-  if (!info || info.price == null) throw new Error("Цена не пришла");
+function applyPrice(item, settings, info, notes) {
   const prev = item.lastPrice;
   if (info.currency && info.currency !== item.currency) item.currency = info.currency;
+  if (info.viaTab) item.needsTab = true;
   item.lastChecked = Date.now();
+  item.lastError = null;
   if (info.price === prev) return "same";
+  if (prev != null && info.price > prev) item.notifiedPrice = null;
   item.lastPrice = info.price;
   item.history.push({ t: Date.now(), p: info.price });
   if (item.history.length > 500) item.history = item.history.slice(-500);
@@ -792,38 +777,129 @@ async function checkItem(item, settings, presetInfo) {
     item.target != null &&
     info.price <= item.target &&
     (prev == null || prev > item.target);
-  // Про эту цену уже уведомляли (цена «мигает» туда-сюда) — молчим.
   const alreadyNotified = item.notifiedPrice != null && item.notifiedPrice === info.price;
   if (targetHit && !alreadyNotified) {
     item.notifiedPrice = info.price;
-    await notifyAll(
-      settings,
-      "🎯 Цель достигнута: " + fmt(info.price, item.currency),
-      item.title + "\nЦель была " + fmt(item.target, item.currency),
-      item.url
-    );
+    notes.push({
+      title: t("notifTargetHit", fmt(info.price, item.currency)),
+      message: item.title + "\n" + t("notifTargetWas", fmt(item.target, item.currency)),
+      url: item.url
+    });
   } else if (dropped && !alreadyNotified && pctDropHit(settings, prev, info.price)) {
     item.notifiedPrice = info.price;
-    await notifyAll(
-      settings,
-      "📉 Минус " + Math.round(((prev - info.price) / prev) * 100) + "%: " + fmt(prev, item.currency) + " → " + fmt(info.price, item.currency),
-      item.title,
-      item.url
-    );
+    notes.push({
+      title: t("notifDropPct", Math.round(((prev - info.price) / prev) * 100), fmt(prev, item.currency), fmt(info.price, item.currency)),
+      message: item.title,
+      url: item.url
+    });
   } else if (dropped && settings.notifyOnDrop && !(Number(settings.notifyPctDrop) > 0) && !alreadyNotified) {
     item.notifiedPrice = info.price;
-    await notifyAll(
-      settings,
-      "📉 Цена упала: " + fmt(prev, item.currency) + " → " + fmt(info.price, item.currency),
-      item.title,
-      item.url
-    );
+    notes.push({
+      title: t("notifDrop", fmt(prev, item.currency), fmt(info.price, item.currency)),
+      message: item.title,
+      url: item.url
+    });
   }
   return "changed";
 }
 
-// Все товары проверяются параллельно; повторный вызов во время
-// уже идущей проверки просто ждёт её результат — без дублей.
+// ===== Update engine =====
+const HOST_DELAY_MS = 2500;
+const inFlight = new Map();
+const hostQueues = new Map();
+let writeLock = Promise.resolve();
+let settingsLock = Promise.resolve();
+
+function mutateSettings(fn) {
+  const run = settingsLock.then(async function () {
+    const raw = await browser.storage.local.get({ settings: {} });
+    const settings = Object.assign({}, DEFAULTS, raw.settings);
+    const out = await fn(settings);
+    await browser.storage.local.set({ settings: settings });
+    return out;
+  });
+  settingsLock = run.catch(function () {});
+  return run;
+}
+
+function itemHost(item) {
+  if (item.source === "wb") return "wb.ru";
+  if (item.source === "ozon") return "ozon.ru";
+  try {
+    return new URL(item.url).hostname;
+  } catch (e) {
+    return "web";
+  }
+}
+
+function mutateItems(fn) {
+  const run = writeLock.then(async function () {
+    const raw = await browser.storage.local.get({ items: [] });
+    const out = await fn(raw.items);
+    await browser.storage.local.set({ items: raw.items });
+    return out;
+  });
+  writeLock = run.catch(function () {});
+  return run;
+}
+
+function applyResult(id, settings, info) {
+  return mutateItems(function (items) {
+    const item = items.find(function (x) {
+      return x.id === id;
+    });
+    if (!item) return { res: "gone", notes: [] };
+    const notes = [];
+    const res = applyPrice(item, settings, info, notes);
+    return { res: res, notes: notes };
+  }).then(async function (out) {
+    for (const n of out.notes || []) {
+      await notifyAll(settings, n.title, n.message, n.url);
+    }
+    return out.res;
+  });
+}
+
+function applyError(id, err) {
+  return mutateItems(async function (items) {
+    const item = items.find(function (x) {
+      return x.id === id;
+    });
+    if (item) item.lastError = String((err && err.message) || err);
+    return "error";
+  });
+}
+
+function queueCheck(item, settings, force) {
+  if (inFlight.has(item.id)) return inFlight.get(item.id);
+  const host = itemHost(item);
+  const id = item.id;
+  const prev = hostQueues.get(host) || Promise.resolve();
+  const run = prev.then(async function () {
+    try {
+      const { items: allItems } = await getAll();
+      const fresh = allItems.find(function (x) {
+        return x.id === id;
+      });
+      if (!fresh || (fresh.paused && !force)) return false;
+      const info = await fetchInfo(fresh);
+      if (!info || info.price == null) throw new Error("errNoPrice");
+      return (await applyResult(id, settings, info)) === "changed";
+    } catch (e) {
+      await applyError(id, e);
+      throw e;
+    } finally {
+      await sleep(HOST_DELAY_MS);
+    }
+  });
+  hostQueues.set(host, run.catch(function () {}));
+  const tracked = run.finally(function () {
+    inFlight.delete(id);
+  });
+  inFlight.set(id, tracked);
+  return tracked;
+}
+
 function checkAll() {
   if (checkPromise) return checkPromise;
   checkPromise = (async function () {
@@ -831,11 +907,12 @@ function checkAll() {
     let changed = 0;
     let errors = 0;
     await Promise.all(
-      items.map(function (item) {
-        if (item.paused) return Promise.resolve();
-        return checkItem(item, settings).then(
-          function (r) {
-            if (r === "changed") changed++;
+      items.filter(function (x) {
+        return !x.paused;
+      }).map(function (item) {
+        return queueCheck(item, settings).then(
+          function (ch) {
+            if (ch) changed++;
           },
           function () {
             errors++;
@@ -843,7 +920,6 @@ function checkAll() {
         );
       })
     );
-    await saveItems(items);
     return { checked: items.length, changed: changed, errors: errors };
   })();
   return checkPromise.finally(function () {
@@ -852,23 +928,24 @@ function checkAll() {
 }
 
 async function checkOne(id) {
-  if (checkPromise) await checkPromise.catch(function () {});
   const { items, settings } = await getAll();
   const item = items.find(function (x) {
     return x.id === id;
   });
-  if (!item) return { ok: false, error: "Товар не найден" };
+  if (!item) return { ok: false, error: t("errNotFound") };
   try {
-    await checkItem(item, settings);
-    await saveItems(items);
-    return { ok: true, item: item };
+    await queueCheck(item, settings, true);
+    const fresh = await getAll();
+    return {
+      ok: true,
+      item: fresh.items.find(function (x) {
+        return x.id === id;
+      }) || null
+    };
   } catch (e) {
-    await saveItems(items);
-    return { ok: false, error: "Магазин не ответил или цены нет в разметке" };
+    return { ok: false, error: t("errCheckFailed") };
   }
 }
-
-// ---------- добавление товара ----------
 
 async function addItem(msg) {
   const source = msg.source === "ozon" ? "ozon" : msg.source === "web" ? "web" : "wb";
@@ -880,7 +957,7 @@ async function addItem(msg) {
     try {
       url = normalizeWebUrl(msg.url);
     } catch (e) {
-      return { ok: false, error: "Не понимаю эту ссылку" };
+      return { ok: false, error: t("errBadLink") };
     }
     id = "web:" + url;
   } else {
@@ -893,32 +970,32 @@ async function addItem(msg) {
         : "https://www.wildberries.ru/catalog/" + pid + "/detail.aspx");
   }
 
-  const { items } = await getAll();
-  if (items.some((x) => x.id === id)) return { ok: true, existed: true };
-
   let price = msg.priceHint != null ? msg.priceHint : null;
-  let title = msg.titleHint || (source === "web" ? url : "Товар " + pid);
+  let title = msg.titleHint || (source === "web" ? url : t("productDefault", pid));
   let currency = msg.currencyHint || null;
-  try {
-    const info =
-      source === "web"
-        ? await fetchWeb(url, msg.pickSel || null)
-        : source === "ozon"
-          ? await fetchOzon(pid)
-          : await fetchWb(pid);
-    if (info) {
-      if (info.price != null) price = info.price;
-      if (info.title) title = info.title;
-      if (info.currency) currency = info.currency;
-    }
-  } catch (e) {
-    /* нет сети или API лёг — берём данные со страницы */
+  let needsTab = false;
+  const draft = {
+    source: source,
+    url: url,
+    pickSel: msg.pickSel || null,
+    needsTab: false
+  };
+  if (source === "ozon") draft.pid = pid;
+  if (source === "wb") draft.nmId = pid;
+  const info = await fetchInfo(draft).catch(function () {
+    return null;
+  });
+  if (info) {
+    if (info.price != null) price = info.price;
+    if (info.title) title = info.title;
+    if (info.currency) currency = info.currency;
+    if (info.viaTab) needsTab = true;
   }
   if (price == null) {
     const errors = {
-      wb: "Цены нет в ответе WB — возможно, товара нет в наличии",
-      ozon: "Не удалось получить цену — открой товар на Ozon и нажми кнопку на странице",
-      web: "Не удалось получить цену даже из фоновой вкладки — открой товар и добавь его кнопкой или пипеткой"
+      wb: t("errWbNoPrice"),
+      ozon: t("errOzonNoPrice"),
+      web: t("errWebNoPrice")
     };
     return { ok: false, error: errors[source] };
   }
@@ -938,12 +1015,15 @@ async function addItem(msg) {
   if (source === "ozon") item.pid = pid;
   if (source === "wb") item.nmId = pid;
   if (source === "web" && msg.pickSel) item.pickSel = String(msg.pickSel);
-  items.push(item);
-  await saveItems(items);
-  return { ok: true, item: item };
+  if (needsTab) item.needsTab = true;
+  return mutateItems(function (items) {
+    if (items.some(function (x) {
+      return x.id === id;
+    })) return { ok: true, existed: true };
+    items.push(item);
+    return { ok: true, item: item };
+  });
 }
-
-// ---------- будильник ----------
 
 async function setupAlarm() {
   const { settings } = await getAll();
@@ -960,8 +1040,6 @@ browser.alarms.onAlarm.addListener((a) => {
 browser.runtime.onInstalled.addListener(() => setupAlarm());
 browser.runtime.onStartup.addListener(() => setupAlarm());
 setupAlarm();
-
-// ---------- сообщения от попапа и контент-скрипта ----------
 
 browser.runtime.onMessage.addListener((msg) => {
   switch (msg && msg.type) {
@@ -980,27 +1058,70 @@ browser.runtime.onMessage.addListener((msg) => {
     case "priceSeen":
       return (async function () {
         if (!msg.id || msg.price == null) return false;
-        if (checkPromise) await checkPromise.catch(function () {});
-        const { items, settings } = await getAll();
-        const item = items.find(function (x) {
+        if (inFlight.has(msg.id)) return false;
+        const { settings } = await getAll();
+        const res = await applyResult(msg.id, settings, {
+          price: msg.price,
+          currency: msg.currency || null
+        }).catch(function () {
+          return null;
+        });
+        return res != null && res !== "gone";
+      })();
+    case "updateItem":
+      return mutateItems(function (items) {
+        const it = items.find(function (x) {
           return x.id === msg.id;
         });
-        if (!item) return false;
-        try {
-          await checkItem(item, settings, { price: msg.price, currency: msg.currency || null });
-          await saveItems(items);
-        } catch (e) {
-          /* некорректная цена — игнорируем */
+        if (!it) return false;
+        Object.assign(it, msg.patch || {});
+        return true;
+      });
+    case "removeItems":
+      return mutateItems(function (items) {
+        const drop = new Set(msg.ids || []);
+        const keep = items.filter(function (x) {
+          return !drop.has(x.id);
+        });
+        if (keep.length === items.length) return false;
+        items.length = 0;
+        items.push.apply(items, keep);
+        return true;
+      });
+    case "clearItems":
+      return mutateItems(function (items) {
+        if (!items.length) return false;
+        items.length = 0;
+        return true;
+      });
+    case "importItems":
+      return mutateItems(function (items) {
+        let added = 0;
+        for (const it of msg.items || []) {
+          if (!it || !it.id || !Array.isArray(it.history)) continue;
+          if (items.some(function (x) {
+            return x.id === it.id;
+          })) continue;
+          items.push(it);
+          added++;
+        }
+        return added;
+      });
+    case "updateSettings":
+      return mutateSettings(function (settings) {
+        Object.assign(settings, msg.patch || {});
+        if (msg.patch && msg.patch.folders && !Array.isArray(settings.folders)) {
+          settings.folders = [];
         }
         return true;
-      })();
+      });
     case "reschedule":
       return setupAlarm();
     case "tgDetect":
       return tgDetect(msg.token);
     case "tgTest":
       return getAll().then(({ settings }) =>
-        tgSend(settings, "✅ Ценник на связи. Уведомления будут приходить сюда.")
+        tgSend(settings, t("tgTestMsg"))
       );
     default:
       return undefined;

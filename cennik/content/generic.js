@@ -1,18 +1,7 @@
 "use strict";
 
-/*
- * Ценник — универсальный контент-скрипт: любой магазин.
- * Ищет цену слоями: JSON-LD (schema.org) → микроразметка → мета-теги →
- * JSON-состояние SPA (runParams, __NEXT_DATA__ и т.п.) → видимая цена в DOM.
- * DOM-слой работает на любом сайте: цена — самая заметная возле заголовка,
- * название — только из заголовка страницы (чужие товары не подхватываем).
- * Кнопка появляется, только если цена нашлась. На WB и Ozon не запускается.
- */
-
 (function () {
-  if (window.top !== window) return; // не работаем во фреймах
-
-  console.log("[Ценник] универсальный контент-скрипт загружен");
+  if (window.top !== window) return;
 
   let currentUrl = null;
   let attempts = 0;
@@ -102,8 +91,7 @@
     return ids;
   }
 
-  // Выбирает ноду, относящуюся именно к этой странице: SPA-магазины часто
-  // кладут в серверный HTML разметку чужого товара («товар дня» и т.п.).
+  // Pick the Product node for this page (SPAs may embed unrelated products).
   function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
     const prods = [];
     for (const d of candidates) {
@@ -126,11 +114,9 @@
         if (productIdFromNode(p.d).indexOf(pid) !== -1) return p;
       }
     }
-    // 1) у ноды указан url именно этой страницы
     for (const p of prods) {
       if (productUrls(p.d).some(matchesPage)) return p;
     }
-    // 2) имя ноды совпадает с заголовком страницы
     const hint = normTitle(titleHint);
     if (hint) {
       for (const p of prods) {
@@ -138,7 +124,6 @@
         if (name && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return p;
       }
     }
-    // 3) без url — только если такая нода одна; иначе чужой каталог
     const noUrl = prods.filter(function (p) {
       return productUrls(p.d).length === 0;
     });
@@ -160,7 +145,7 @@
       try {
         collect(JSON.parse(node.textContent));
       } catch (e) {
-        /* битый JSON — пропускаем */
+        /* invalid JSON */
       }
     }
     const pagePaths = [cleanPath(location.pathname)];
@@ -169,7 +154,7 @@
       try {
         pagePaths.push(cleanPath(new URL(canonical.href, location.href).pathname));
       } catch (e) {
-        /* кривой canonical — игнорируем */
+        /* invalid canonical */
       }
     }
     const og = document.querySelector('meta[property="og:title"]');
@@ -197,7 +182,6 @@
   }
 
   function pageTitle() {
-    // живой h1 надёжнее: SPA часто не обновляют og:title при переходах
     const h1 = document.querySelector("h1");
     if (h1 && h1.textContent.trim()) return h1.textContent.trim();
     const og = metaContent(["og:title"]);
@@ -205,9 +189,6 @@
     return (document.title || "").trim();
   }
 
-  // ---- слой 2: микроразметка schema.org (itemprop) ----
-  // Берём не первый попавшийся Product, а тот, чьё имя совпадает с
-  // заголовком страницы: в блоках «другие товары» разметка тоже бывает.
   function microdataProduct() {
     const scopes = document.querySelectorAll('[itemtype*="schema.org/Product"]');
     const hint = normTitle(pageTitle());
@@ -231,16 +212,12 @@
       if (name && hint && (hint.indexOf(name) !== -1 || name.indexOf(hint) !== -1)) return cand;
       if (!fallback) fallback = cand;
     }
-    // ни одно имя не совпало — доверяем, только если Product с ценой один
     return withPrice === 1 ? fallback : null;
   }
 
-  // ---- слой 3: мета-теги og:price / product:price ----
   function metaProduct() {
     const price = parseNum(metaContent(["product:price:amount", "og:price:amount", "price"]));
     if (price == null) return null;
-    // SPA часто оставляют в meta данные «товара дня»: если og:title
-    // не совпадает с живым h1 — мета-тегам не верим
     const og = normTitle(metaContent(["og:title"]));
     const h1el = document.querySelector("h1");
     const h1 = normTitle(h1el && h1el.textContent);
@@ -262,7 +239,6 @@
     return Boolean(t && /product/i.test(t));
   }
 
-  // ---- слой 4: JSON-состояние SPA (runParams, __NEXT_DATA__ и т.п.) ----
   function scanState(rootObj) {
     let best = null;
     let title = null;
@@ -333,15 +309,12 @@
         const found = scanState(JSON.parse(nd.textContent));
         if (found) return found;
       } catch (e) {
-        /* битый JSON — пропускаем */
+        /* invalid JSON */
       }
     }
     return null;
   }
 
-  // ---- слой 5: видимая цена в DOM — работает на любом сайте ----
-  // Название берём только из заголовка страницы, а цену — самую «заметную»
-  // (крупный шрифт рядом с h1), пропуская блоки «похожие товары» и т.п.
   function badSection(el) {
     let node = el;
     for (let i = 0; node && node.nodeType === 1 && i < 12; i++) {
@@ -397,7 +370,7 @@
       try {
         score += parseFloat(getComputedStyle(el).fontSize) || 0;
       } catch (e) {
-        /* стили недоступны */
+        /* getComputedStyle unavailable */
       }
       if (/old|origin|was|strike|prev|cross/i.test(el.getAttribute("class") || "")) score -= 15;
       if (el.closest("s, del, strike")) score -= 15;
@@ -415,27 +388,27 @@
 
   function domProduct() {
     const h1 = document.querySelector("h1");
-    if (!h1 && !hardShop()) return null; // без заголовка страница вряд ли товарная
+    if (!h1 && !hardShop()) return null;
     const h1Top = h1 ? h1.getBoundingClientRect().top + window.scrollY : 0;
     const mainRoot = mainProductRoot();
     const els = document.querySelectorAll('[itemprop="price"], [class*="rice"], [class*="cost" i], [class*="amount" i]');
     let best = null;
     for (const el of els) {
-      if (el.childElementCount > 5) continue; // ищем «листья», а не контейнеры
+      if (el.childElementCount > 5) continue;
       const rect = el.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
       const found = priceFromElement(el);
-      if (!found || !found.currency) continue; // без символа валюты не верим
+      if (!found || !found.currency) continue;
       if (badSection(el)) continue;
       let score = 12;
       if (mainRoot && mainRoot.contains(el)) score += 20;
       try {
         score = parseFloat(getComputedStyle(el).fontSize) || 12;
       } catch (e) {
-        /* стили недоступны — базовый вес */
+        /* getComputedStyle unavailable */
       }
       const top = rect.top + window.scrollY;
-      if (Math.abs(top - h1Top) < 900) score += 8; // цена рядом с заголовком
+      if (Math.abs(top - h1Top) < 900) score += 8;
       if (/old|origin|cross|was-|strike|prev/i.test(el.getAttribute("class") || "")) score -= 12;
       if (el.closest("s, del, strike")) score -= 12;
       if (!best || score > best.score) best = { score: score, found: found };
@@ -443,10 +416,6 @@
     if (!best) return null;
     return { price: best.found.price, currency: best.found.currency, title: pageTitle() };
   }
-
-  // ---------- пипетка цены ----------
-  // Пользователь кликает по цене на странице — запоминаем CSS-путь
-  // элемента; дальше цена читается из него (и фоном при проверках).
 
   let pickBox = null;
   let pickTarget = null;
@@ -515,7 +484,7 @@
       }
     }
 
-    // «2, 19 €» — целая и дробная часть в разных span (Billa и др.)
+    // "2, 19 €" — integer and fraction in separate spans
     const splitEu = new RegExp("(\\d+)\\s*[,\\.]\\s*(\\d{2})\\s*(" + symRe + ")", "gi");
     let sm;
     while ((sm = splitEu.exec(s)) !== null) {
@@ -525,7 +494,7 @@
       consider(parseNum(sm[1] + "." + sm[2]), symToCur(sm[3]), score, sm.index);
     }
 
-    // «2 299 Kč» — пробел как разделитель тысяч (Kaufland CZ/SK и др.)
+    // "2 299 Kč" — space as thousands separator
     const spaced = /(\d{1,3}(?:\s\d{3})+(?:[.,]\d{1,2})?)/g;
     let sp;
     while ((sp = spaced.exec(s)) !== null) {
@@ -563,7 +532,7 @@
     return best.price != null ? { price: best.price, currency: best.currency } : null;
   }
 
-  // Kaufland и др.: «2» и «299,- Kč» в соседних span — склеиваем.
+  // Kaufland etc.: merge "2" and "299,- Kč" from sibling spans.
   function textWithSiblings(el) {
     let txt = normalizePriceText(el.textContent);
     let prev = el.previousElementSibling;
@@ -650,8 +619,8 @@
     hl.style.height = r.height + "px";
     const found = priceFromElement(el);
     pickBox.children[1].textContent = found
-      ? "Цена: " + found.price + (found.currency ? " " + found.currency : "") + " — кликни, чтобы следить (Esc — отмена)"
-      : "Наведи на цену и кликни (Esc — отмена)";
+      ? t("pickHoverPrice", found.price, found.currency || "")
+      : t("pickHoverHint");
   }
 
   function pickClick(e) {
@@ -662,7 +631,7 @@
     if (!el) return;
     const found = priceFromElement(el);
     if (!found) {
-      pickBox.children[1].textContent = "Не вижу здесь числа — кликни точнее по цене";
+      pickBox.children[1].textContent = t("pickNoNumber");
       return;
     }
     const sel = cssPath(el);
@@ -678,10 +647,10 @@
         pickSel: sel
       })
       .then(function (res) {
-        toast(res && res.ok ? "✓ Следим! Цена: " + found.price : "Не получилось добавить товар");
+        toast(res && res.ok ? t("trackOkPrice", found.price) : t("trackAddFailed"));
       })
       .catch(function () {
-        toast("Не получилось добавить товар");
+        toast(t("trackAddFailed"));
       });
   }
 
@@ -711,7 +680,7 @@
     hl.style.cssText = "position:fixed;display:none;border:2px solid #2783DE;background:rgba(39,131,222,.12);border-radius:4px;";
     const label = document.createElement("div");
     label.style.cssText = "position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#1f1f1f;color:#fff;font:13px/1.4 sans-serif;padding:9px 14px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.3);max-width:80vw;";
-    label.textContent = "Кликни по цене товара (Esc — отмена)";
+    label.textContent = t("pickClickPrice");
     pickBox.appendChild(hl);
     pickBox.appendChild(label);
     document.documentElement.appendChild(pickBox);
@@ -726,7 +695,6 @@
       return Promise.resolve(true);
     }
     if (msg && msg.type === "readPrice") {
-      // фоновая проверка SPA: страница открыта в фоновой вкладке — читаем цену
       let found = null;
       if (msg.pickSel) {
         try {
@@ -745,7 +713,6 @@
     return undefined;
   });
 
-  // Пассивное обновление «пипеточных» товаров при заходе на страницу.
   function tryPickSeen(u) {
     const id = "web:" + u;
     browser.runtime
@@ -777,7 +744,6 @@
       .catch(function () {});
   }
 
-  // Слои перебираются по очереди — от самых надёжных к эвристикам.
   function findProduct() {
     return (
       fromJsonLd() ||
@@ -805,7 +771,7 @@
       '<rect x="1" y="1" width="24" height="24" rx="7" fill="#2783DE"/>' +
       '<path d="M7 15.5 11 11l3 3 5-6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
       "</svg>" +
-      '<button type="button">Следить за ценой</button>';
+      '<button type="button">' + t("trackPriceBtn") + "</button>";
     document.documentElement.appendChild(root);
 
     const btn = root.querySelector("button");
@@ -813,7 +779,7 @@
     function setDone(text) {
       btn.disabled = true;
       btn.classList.add("cennik-done");
-      btn.textContent = text || "✓ Отслеживается";
+      btn.textContent = text || t("tracking");
     }
 
     browser.runtime
@@ -821,8 +787,6 @@
       .then((tracked) => {
         if (!tracked) return;
         setDone();
-        // цена уже видна на странице — передаём её фону (пассивное обновление:
-        // работает даже там, где серверный запрос блокирует антибот)
         browser.runtime
           .sendMessage({
             type: "priceSeen",
@@ -836,7 +800,7 @@
 
     btn.addEventListener("click", () => {
       btn.disabled = true;
-      btn.textContent = "Добавляю…";
+      btn.textContent = t("adding");
       browser.runtime
         .sendMessage({
           type: "addItem",
@@ -848,15 +812,15 @@
         })
         .then((res) => {
           if (res && res.ok) {
-            setDone("✓ Следим! Открой попап расширения");
+            setDone(t("trackDonePopup"));
           } else {
             btn.disabled = false;
-            btn.textContent = "Ошибка — попробовать ещё раз";
+            btn.textContent = t("trackError");
           }
         })
         .catch(() => {
           btn.disabled = false;
-          btn.textContent = "Ошибка — попробовать ещё раз";
+          btn.textContent = t("trackError");
         });
     });
   }

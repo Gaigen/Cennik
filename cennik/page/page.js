@@ -1,13 +1,5 @@
 "use strict";
 
-/*
- * Ценник — полноценная страница управления товарами.
- * Папки, поиск, сортировка, фильтр по магазину, избранное,
- * мультивыбор, drag & drop (порядок и папки), интерактивный график,
- * пауза, заметки, свои названия и значки-эмодзи.
- * Перерисовывается в реальном времени через storage.onChanged.
- */
-
 const $ = function (s) { return document.querySelector(s); };
 
 const DEFAULTS = {
@@ -32,19 +24,17 @@ let chartData = null;
 let chartHover = null;
 let armBulkDelete = 0;
 
-// ---------- утилиты ----------
-
 function fmt(p, cur) {
   const c = cur || "RUB";
   try {
-    return new Intl.NumberFormat("ru-RU", {
+    return new Intl.NumberFormat(fmtLocale(), {
       style: "currency",
       currency: c,
       minimumFractionDigits: 0,
       maximumFractionDigits: 2
     }).format(p);
   } catch (e) {
-    return new Intl.NumberFormat("ru-RU").format(p) + " " + c;
+    return new Intl.NumberFormat(fmtLocale()).format(p) + " " + c;
   }
 }
 
@@ -54,24 +44,23 @@ function storeName(item) {
   try {
     return new URL(item.url).hostname.replace(/^www\./, "");
   } catch (e) {
-    return "магазин";
+    return t("storeGeneric");
   }
 }
 
-// Отображаемое имя: своё название (если задано) вместо магазинного.
 function baseName(item) {
-  return item.customTitle || item.title || "Без названия";
+  return item.customTitle || item.title || t("untitled");
 }
 
-function relTime(t) {
-  if (!t) return "ещё не проверялся";
-  const s = Math.floor((Date.now() - t) / 1000);
-  if (s < 90) return "только что";
+function relTime(ts) {
+  if (!ts) return t("relNever");
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 90) return t("relJustNow");
   const m = Math.floor(s / 60);
-  if (m < 60) return m + " мин назад";
+  if (m < 60) return t("relMinsAgo", m);
   const h = Math.floor(m / 60);
-  if (h < 24) return h + " ч назад";
-  return new Date(t).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  if (h < 24) return t("relHoursAgo", h);
+  return new Date(ts).toLocaleDateString(fmtLocale(), { day: "numeric", month: "short" });
 }
 
 function changePct(item) {
@@ -87,8 +76,6 @@ function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-// ---------- данные ----------
-
 async function loadData() {
   const raw = await browser.storage.local.get({ items: [], settings: {} });
   items = raw.items;
@@ -96,20 +83,21 @@ async function loadData() {
   if (!Array.isArray(settings.folders)) settings.folders = [];
 }
 
-function saveSettings() {
-  return browser.storage.local.set({ settings: settings });
+async function saveSettings() {
+  await browser.runtime.sendMessage({ type: "updateSettings", patch: settings });
 }
 
-// Мутируем всегда свежие items из хранилища, чтобы не затереть
-// параллельные изменения фонового скрипта или попапа.
-async function withFreshItems(mutate) {
-  const raw = await browser.storage.local.get({ items: [] });
-  const fresh = raw.items;
-  if (mutate(fresh) === false) return;
-  await browser.storage.local.set({ items: fresh });
+function bgUpdateItem(id, patch) {
+  return browser.runtime.sendMessage({ type: "updateItem", id: id, patch: patch });
 }
 
-// ---------- тема ----------
+function bgRemoveItems(ids) {
+  return browser.runtime.sendMessage({ type: "removeItems", ids: ids });
+}
+
+function bgUpdateSettings(patch) {
+  return browser.runtime.sendMessage({ type: "updateSettings", patch: patch });
+}
 
 function applyTheme() {
   let t = settings.theme || "auto";
@@ -118,8 +106,6 @@ function applyTheme() {
   }
   document.documentElement.setAttribute("data-theme", t);
 }
-
-// ---------- сайдбар: папки ----------
 
 function folderCount(id) {
   if (id === "__all__") return items.length;
@@ -153,7 +139,6 @@ function renderSidebar() {
       renderSidebar();
       renderList();
     });
-    // папки (и избранное) принимают перетаскиваемые товары
     if (id !== "__all__") {
       row.addEventListener("dragover", function (e) {
         if (!dragId) return;
@@ -173,34 +158,27 @@ function renderSidebar() {
     if (removable) {
       const del = document.createElement("button");
       del.className = "folder-del";
-      del.title = "Удалить папку (товары останутся)";
+      del.title = t("deleteFolder");
       del.textContent = "×";
       del.addEventListener("click", async function (e) {
         e.stopPropagation();
         settings.folders = settings.folders.filter(function (f) { return f !== id; });
         if (currentFolder === id) currentFolder = "__all__";
-        await saveSettings();
-        await withFreshItems(function (fresh) {
-          let touched = false;
-          for (const it of fresh) {
-            if (it.folder === id) {
-              it.folder = null;
-              touched = true;
-            }
-          }
-          return touched;
-        });
+        await bgUpdateSettings({ folders: settings.folders });
+        for (const it of items) {
+          if (it.folder === id) await bgUpdateItem(it.id, { folder: null });
+        }
         await refresh();
       });
       row.appendChild(del);
     }
     nav.appendChild(row);
   };
-  mk("__all__", "Все товары", false);
-  if (items.some(function (i) { return i.fav; })) mk("__fav__", "⭐ Избранное", false);
+  mk("__all__", t("allProducts"), false);
+  if (items.some(function (i) { return i.fav; })) mk("__fav__", t("favorites"), false);
   for (const f of settings.folders) mk(f, f, true);
   if (settings.folders.length && items.some(function (i) { return !i.folder; })) {
-    mk("__none__", "Без папки", false);
+    mk("__none__", t("noFolder"), false);
   }
 }
 
@@ -209,85 +187,80 @@ async function addFolder() {
   const name = inp.value.trim();
   if (!name || name === "__all__" || name === "__none__") return;
   if (settings.folders.indexOf(name) === -1) {
-    settings.folders.push(name);
-    settings.folders.sort(function (a, b) { return a.localeCompare(b, "ru"); });
-    await saveSettings();
+    const folders = settings.folders.slice();
+    folders.push(name);
+    folders.sort(function (a, b) { return a.localeCompare(b, "ru"); });
+    await bgUpdateSettings({ folders: folders });
   }
   inp.value = "";
   currentFolder = name;
   await refresh();
 }
 
-// ---------- drag & drop ----------
-
 function effOrder(i) {
   return i.order != null ? i.order : i.added || 0;
 }
 
-// Бросили товар на папку в сайдбаре. Если тащили выделенный —
-// переносится всё выделение сразу.
 async function dropOnFolder(id) {
   const ids = dragId && selected.has(dragId) ? Array.from(selected) : [dragId];
   dragId = null;
   if (!ids[0]) return;
-  await withFreshItems(function (fresh) {
-    let touched = false;
-    for (const it of fresh) {
-      if (ids.indexOf(it.id) === -1) continue;
-      if (id === "__fav__") {
-        if (!it.fav) { it.fav = true; touched = true; }
-      } else if (id === "__none__") {
-        if (it.folder) { it.folder = null; touched = true; }
-      } else if (it.folder !== id) {
-        it.folder = id;
-        touched = true;
-      }
+  for (const itemId of ids) {
+    const it = items.find(function (i) { return i.id === itemId; });
+    if (!it) continue;
+    if (id === "__fav__") {
+      if (!it.fav) await bgUpdateItem(it.id, { fav: true });
+    } else if (id === "__none__") {
+      if (it.folder) await bgUpdateItem(it.id, { folder: null });
+    } else if (it.folder !== id) {
+      await bgUpdateItem(it.id, { folder: id });
     }
-    return touched;
-  });
+  }
   await refresh();
 }
 
-// Бросили товар на другой товар — меняем порядок. При первом
-// перетаскивании текущий видимый порядок фиксируется как «Мой порядок».
 async function reorderItem(targetId, before) {
   const id = dragId;
   dragId = null;
   if (!id || id === targetId) return;
   const sortSel = $("#sort");
   const snapshot = visibleItems().map(function (i) { return i.id; });
-  await withFreshItems(function (fresh) {
-    const needInit =
-      sortSel.value !== "custom" ||
-      fresh.some(function (i) { return i.order == null; });
-    if (needInit) {
-      const rank = {};
-      snapshot.forEach(function (fid, n) { rank[fid] = n; });
-      const rest = fresh.filter(function (i) { return rank[i.id] == null; });
-      rest.sort(function (a, b) { return (a.added || 0) - (b.added || 0); });
-      rest.forEach(function (i, n) { rank[i.id] = snapshot.length + n; });
-      for (const i of fresh) i.order = (rank[i.id] + 1) * 1000;
+  const raw = await browser.storage.local.get({ items: [] });
+  const fresh = raw.items;
+  const needInit =
+    sortSel.value !== "custom" ||
+    fresh.some(function (i) { return i.order == null; });
+  if (needInit) {
+    const rank = {};
+    snapshot.forEach(function (fid, n) { rank[fid] = n; });
+    const rest = fresh.filter(function (i) { return rank[i.id] == null; });
+    rest.sort(function (a, b) { return (a.added || 0) - (b.added || 0); });
+    rest.forEach(function (i, n) { rank[i.id] = snapshot.length + n; });
+    for (const i of fresh) i.order = (rank[i.id] + 1) * 1000;
+  }
+  const dragged = fresh.find(function (i) { return i.id === id; });
+  const ordered = fresh
+    .slice()
+    .sort(function (a, b) { return effOrder(a) - effOrder(b); })
+    .filter(function (i) { return i.id !== id; });
+  const ti = ordered.findIndex(function (i) { return i.id === targetId; });
+  if (!dragged || ti === -1) return;
+  const pos = before ? ti : ti + 1;
+  const prevEl = ordered[pos - 1];
+  const nextEl = ordered[pos];
+  const lo = prevEl ? effOrder(prevEl) : effOrder(nextEl) - 2000;
+  const hi = nextEl ? effOrder(nextEl) : effOrder(prevEl) + 2000;
+  dragged.order = (lo + hi) / 2;
+  if (needInit) {
+    for (const i of fresh) {
+      await bgUpdateItem(i.id, { order: i.order });
     }
-    const dragged = fresh.find(function (i) { return i.id === id; });
-    const ordered = fresh
-      .slice()
-      .sort(function (a, b) { return effOrder(a) - effOrder(b); })
-      .filter(function (i) { return i.id !== id; });
-    const ti = ordered.findIndex(function (i) { return i.id === targetId; });
-    if (!dragged || ti === -1) return false;
-    const pos = before ? ti : ti + 1;
-    const prevEl = ordered[pos - 1];
-    const nextEl = ordered[pos];
-    const lo = prevEl ? effOrder(prevEl) : effOrder(nextEl) - 2000;
-    const hi = nextEl ? effOrder(nextEl) : effOrder(prevEl) + 2000;
-    dragged.order = (lo + hi) / 2;
-    return true;
-  });
+  } else {
+    await bgUpdateItem(id, { order: dragged.order });
+  }
   sortSel.value = "custom";
   await refresh();
 }
-
-// ---------- список ----------
 
 function renderStoreFilter() {
   const sel = $("#store");
@@ -305,7 +278,7 @@ function renderStoreFilter() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("all", "Все магазины");
+  addOpt("all", t("allStores"));
   for (const n of names) addOpt(n, n);
   sel.value = prev && (prev === "all" || names.indexOf(prev) !== -1) ? prev : "all";
 }
@@ -355,7 +328,6 @@ function visibleItems() {
   else if (sort === "change-desc") by(changePct, -1);
   else if (sort === "custom") by(effOrder, 1);
   else by(function (i) { return i.added || 0; }, -1);
-  // избранные всегда сверху (кроме ручного порядка)
   if (sort !== "custom") {
     const favs = list.filter(function (i) { return i.fav; });
     if (favs.length && favs.length < list.length) {
@@ -384,7 +356,7 @@ function renderList() {
     check.type = "checkbox";
     check.className = "i-check";
     check.checked = selected.has(it.id);
-    check.title = "Выбрать";
+    check.title = t("selectVisible");
     check.addEventListener("click", function (e) { e.stopPropagation(); });
     check.addEventListener("change", function () {
       if (check.checked) selected.add(it.id);
@@ -394,20 +366,21 @@ function renderList() {
 
     const main = document.createElement("div");
     main.className = "i-main";
-    const t = document.createElement("div");
-    t.className = "i-title";
-    t.textContent =
+    const titleEl = document.createElement("div");
+    titleEl.className = "i-title";
+    titleEl.textContent =
       (it.fav ? "⭐ " : "") +
       (it.emoji ? it.emoji + " " : "") +
       baseName(it);
     const sub = document.createElement("div");
     sub.className = "i-sub muted";
     sub.textContent =
-      (it.paused ? "⏸ пауза · " : "") +
+      (it.paused ? t("pauseTag") : "") +
       storeName(it) +
       (it.folder ? " · " + it.folder : "") +
-      " · " + relTime(it.lastChecked);
-    main.appendChild(t);
+      " · " + relTime(it.lastChecked) +
+      (it.lastError ? " · ⚠ " + t("checkFailedShort") : "");
+    main.appendChild(titleEl);
     main.appendChild(sub);
     if (it.note) {
       const nt = document.createElement("div");
@@ -421,7 +394,7 @@ function renderList() {
     right.className = "i-right";
     const pr = document.createElement("div");
     pr.className = "i-price";
-    pr.textContent = it.lastPrice != null ? fmt(it.lastPrice, it.currency) : "—";
+    pr.textContent = it.lastPrice != null ? fmt(it.lastPrice, it.currency) : t("dash");
     right.appendChild(pr);
     const pct = changePct(it);
     if (pct != null) {
@@ -433,11 +406,10 @@ function renderList() {
     if (it.target != null) {
       const tg = document.createElement("div");
       tg.className = "i-target muted";
-      tg.textContent = "цель " + fmt(it.target, it.currency);
+      tg.textContent = t("goalPrefix") + fmt(it.target, it.currency);
       right.appendChild(tg);
     }
 
-    // кнопки действий (видны при наведении)
     const acts = document.createElement("div");
     acts.className = "i-actions";
     const mkAct = function (label, title, handler) {
@@ -453,40 +425,30 @@ function renderList() {
       acts.appendChild(b);
       return b;
     };
-    const favBtn = mkAct("★", it.fav ? "Убрать из избранного" : "В избранное", async function () {
-      await withFreshItems(function (fresh) {
-        const x = fresh.find(function (f) { return f.id === it.id; });
-        if (!x) return false;
-        x.fav = !x.fav;
-        return true;
-      });
+    const favBtn = mkAct("★", it.fav ? t("favRemove") : t("favAdd"), async function () {
+      await bgUpdateItem(it.id, { fav: !it.fav });
       await refresh();
     });
     if (it.fav) favBtn.classList.add("on");
-    const pauseBtn = mkAct("⏸", it.paused ? "Возобновить слежение" : "Пауза — не проверять цену", async function () {
-      await withFreshItems(function (fresh) {
-        const x = fresh.find(function (f) { return f.id === it.id; });
-        if (!x) return false;
-        x.paused = !x.paused;
-        return true;
-      });
+    const pauseBtn = mkAct("⏸", it.paused ? t("pauseResume") : t("pauseTitle"), async function () {
+      await bgUpdateItem(it.id, { paused: !it.paused });
       await refresh();
     });
     if (it.paused) pauseBtn.classList.add("on");
-    mkAct("↻", "Проверить цену", async function (b) {
+    mkAct("↻", t("checkOne"), async function (b) {
       b.disabled = true;
       await browser.runtime
         .sendMessage({ type: "checkOne", id: it.id })
         .catch(function () { return null; });
       await refresh();
     });
-    mkAct("↗", "Открыть в магазине", function () {
+    mkAct("↗", t("openStoreShort"), function () {
       browser.tabs.create({ url: it.url });
     });
-    mkAct("×", "Не следить", async function (b) {
+    mkAct("×", t("untrack"), async function (b) {
       if (b.dataset.arm !== "1") {
         b.dataset.arm = "1";
-        b.textContent = "точно?";
+        b.textContent = t("confirmUntrackShort");
         b.classList.add("danger-act");
         setTimeout(function () {
           b.dataset.arm = "";
@@ -500,12 +462,7 @@ function renderList() {
         $("#detail").hidden = true;
       }
       selected.delete(it.id);
-      await withFreshItems(function (fresh) {
-        const i = fresh.findIndex(function (x) { return x.id === it.id; });
-        if (i === -1) return false;
-        fresh.splice(i, 1);
-        return true;
-      });
+      await bgRemoveItems([it.id]);
       await refresh();
     });
 
@@ -519,7 +476,6 @@ function renderList() {
       renderDetail();
     });
 
-    // drag & drop: порядок и перенос в папки
     row.addEventListener("dragstart", function (e) {
       dragId = it.id;
       row.classList.add("dragging");
@@ -555,21 +511,19 @@ function renderList() {
   if (!list.length && items.length) {
     const d = document.createElement("div");
     d.className = "muted pad";
-    d.textContent = "Ничего не найдено по текущим фильтрам.";
+    d.textContent = t("noFilterMatch");
     box.appendChild(d);
   }
   box.scrollTop = scroll;
   updateBulkbar();
 }
 
-// ---------- мультивыбор ----------
-
 function updateBulkbar() {
   $("#list").classList.toggle("has-selection", selected.size > 0);
   const bar = $("#bulkbar");
   bar.hidden = selected.size === 0;
   if (bar.hidden) return;
-  $("#bulk-count").textContent = "Выбрано: " + selected.size;
+  $("#bulk-count").textContent = t("bulkSelected", selected.size);
   const sel = $("#bulk-folder");
   if (document.activeElement === sel) return;
   const prev = sel.value;
@@ -580,12 +534,10 @@ function updateBulkbar() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("", "Без папки");
+  addOpt("", t("noFolder"));
   for (const f of settings.folders) addOpt(f, f);
   if (prev === "" || settings.folders.indexOf(prev) !== -1) sel.value = prev;
 }
-
-// ---------- карточка товара ----------
 
 function renderFolderSelect(it) {
   const sel = $("#d-folder");
@@ -597,7 +549,7 @@ function renderFolderSelect(it) {
     o.textContent = label;
     sel.appendChild(o);
   };
-  addOpt("", "Без папки");
+  addOpt("", t("noFolder"));
   for (const f of settings.folders) addOpt(f, f);
   sel.value = it.folder && settings.folders.indexOf(it.folder) !== -1 ? it.folder : "";
 }
@@ -625,9 +577,9 @@ function renderStats(it) {
     d.appendChild(v);
     box.appendChild(d);
   };
-  mk("Минимум", fmt(min, it.currency));
-  mk("Максимум", fmt(max, it.currency));
-  mk("Замеров", String(h.length));
+  mk(t("statMin"), fmt(min, it.currency));
+  mk(t("statMax"), fmt(max, it.currency));
+  mk(t("statCount"), String(h.length));
 }
 
 function drawChart(it, hover) {
@@ -646,15 +598,15 @@ function drawChart(it, hover) {
     chartData = null;
     $("#chart-tip").hidden = true;
     note.textContent = h.length
-      ? "Пока одна точка — график появится, когда цена изменится."
-      : "Истории пока нет.";
+      ? t("chartOnePointPage")
+      : t("chartNoHistory");
     return;
   }
   note.textContent =
-    new Date(h[0].t).toLocaleDateString("ru-RU") +
+    new Date(h[0].t).toLocaleDateString(fmtLocale()) +
     " — " +
-    new Date(h[h.length - 1].t).toLocaleDateString("ru-RU") +
-    " · " + h.length + " замеров";
+    new Date(h[h.length - 1].t).toLocaleDateString(fmtLocale()) +
+    " · " + t("samples", h.length);
   let min = Infinity;
   let max = -Infinity;
   for (const pt of h) {
@@ -681,14 +633,12 @@ function drawChart(it, hover) {
   const y = function (p) {
     return padT + (1 - (p - min) / (max - min)) * (H - padT - padB);
   };
-  // точки для интерактива (наведение мыши)
   const pts = h.map(function (pt) {
     return { x: x(pt.t), y: y(pt.p), t: pt.t, p: pt.p };
   });
   chartData = { it: it, pts: pts };
   if (hover == null) chartHover = null;
   const line = cssVar("--accent") || "#2783DE";
-  // ступенчатая линия: цена держится до следующего изменения
   ctx.beginPath();
   ctx.moveTo(x(h[0].t), y(h[0].p));
   for (let i = 1; i < h.length; i++) {
@@ -700,13 +650,11 @@ function drawChart(it, hover) {
   ctx.lineWidth = 2;
   ctx.lineJoin = "round";
   ctx.stroke();
-  // заливка под линией
   ctx.lineTo(W - padR, H - padB);
   ctx.lineTo(padL, H - padB);
   ctx.closePath();
   ctx.fillStyle = line + "22";
   ctx.fill();
-  // пунктир целевой цены
   if (it.target != null) {
     ctx.beginPath();
     ctx.setLineDash([5, 4]);
@@ -717,12 +665,10 @@ function drawChart(it, hover) {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  // подписи min/max
   ctx.fillStyle = cssVar("--muted") || "#888";
   ctx.font = "11px sans-serif";
   ctx.fillText(fmt(max, it.currency), padL + 2, padT - 5);
   ctx.fillText(fmt(min, it.currency), padL + 2, H - padB - 4);
-  // маркер наведения: прицел и точка
   if (hover != null && pts[hover]) {
     const hp = pts[hover];
     ctx.beginPath();
@@ -757,22 +703,22 @@ function renderDetail() {
   a.href = it.url;
   const favB = $("#d-fav");
   favB.classList.toggle("on", Boolean(it.fav));
-  favB.title = it.fav ? "Убрать из избранного" : "В избранное";
+  favB.title = it.fav ? t("favRemove") : t("favAdd");
   const pB = $("#d-pause");
   pB.classList.toggle("on", Boolean(it.paused));
-  pB.title = it.paused ? "Слежение на паузе — возобновить" : "Пауза — не проверять цену";
+  pB.title = it.paused ? t("pauseOnDetail") : t("pauseTitle");
   $("#d-store").textContent =
-    (it.paused ? "⏸ на паузе · " : "") +
+    (it.paused ? t("pauseOnPage") : "") +
     storeName(it) +
-    " · добавлен " + new Date(it.added).toLocaleDateString("ru-RU") +
-    " · проверка: " + relTime(it.lastChecked);
-  $("#d-price").textContent = it.lastPrice != null ? fmt(it.lastPrice, it.currency) : "нет данных";
+    " · " + t("addedAt", new Date(it.added).toLocaleDateString(fmtLocale())) +
+    " · " + t("checkedAt", relTime(it.lastChecked));
+  $("#d-price").textContent = it.lastPrice != null ? fmt(it.lastPrice, it.currency) : t("noPriceData");
   const pct = changePct(it);
   const ch = $("#d-change");
   if (pct != null) {
     ch.hidden = false;
     ch.className = "badge " + (pct < -0.05 ? "down" : pct > 0.05 ? "up" : "flat");
-    ch.textContent = (pct > 0 ? "+" : "") + pct.toFixed(1) + "% с начала слежения";
+    ch.textContent = t("sinceTracking", (pct > 0 ? "+" : "") + pct.toFixed(1));
   } else {
     ch.hidden = true;
   }
@@ -791,9 +737,14 @@ function renderDetail() {
   renderFolderSelect(it);
   renderStats(it);
   drawChart(it);
+  const errEl = $("#d-error");
+  if (it.lastError) {
+    errEl.hidden = false;
+    errEl.textContent = t("checkFailedNote", t(it.lastError));
+  } else {
+    errEl.hidden = true;
+  }
 }
-
-// ---------- общий рендер и рилтайм ----------
 
 function renderAll() {
   applyTheme();
@@ -801,12 +752,11 @@ function renderAll() {
   renderStoreFilter();
   renderList();
   renderDetail();
-  $("#version").textContent = "Ценник v" + browser.runtime.getManifest().version + " · всё локально";
+  $("#version").textContent = t("versionFoot", browser.runtime.getManifest().version);
 }
 
 async function refresh() {
   await loadData();
-  // убираем из выделения удалённые товары
   selected = new Set(
     Array.from(selected).filter(function (id) {
       return items.some(function (i) { return i.id === id; });
@@ -815,10 +765,9 @@ async function refresh() {
   renderAll();
 }
 
-// Любое изменение хранилища (фон обновил цену, попап добавил товар,
-// сменилась тема) — перерисовываем страницу без перезагрузки.
 browser.storage.onChanged.addListener(function (changes, area) {
   if (area !== "local") return;
+  if (!changes.items && !changes.settings) return;
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(function () {
     refreshTimer = null;
@@ -830,8 +779,6 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", app
 window.addEventListener("resize", function () {
   if (currentId) renderDetail();
 });
-
-// ---------- события ----------
 
 $("#search").addEventListener("input", renderList);
 $("#sort").addEventListener("change", renderList);
@@ -846,13 +793,13 @@ $("#btn-check").addEventListener("click", async function () {
   const b = $("#btn-check");
   if (b.disabled) return;
   b.disabled = true;
-  b.textContent = "Проверяю…";
+  b.textContent = t("checking");
   try {
     await browser.runtime.sendMessage({ type: "checkNow" }).catch(function () { return null; });
     await refresh();
   } finally {
     b.disabled = false;
-    b.textContent = "Проверить все";
+    b.textContent = t("checkAll");
   }
 });
 
@@ -872,16 +819,10 @@ $("#bulk-cancel").addEventListener("click", function () {
 $("#bulk-move").addEventListener("click", async function () {
   const folder = $("#bulk-folder").value || null;
   const ids = Array.from(selected);
-  await withFreshItems(function (fresh) {
-    let touched = false;
-    for (const it of fresh) {
-      if (ids.indexOf(it.id) !== -1 && it.folder !== folder) {
-        it.folder = folder;
-        touched = true;
-      }
-    }
-    return touched;
-  });
+  for (const itemId of ids) {
+    const it = items.find(function (i) { return i.id === itemId; });
+    if (it && it.folder !== folder) await bgUpdateItem(itemId, { folder: folder });
+  }
   selected.clear();
   await refresh();
 });
@@ -895,14 +836,14 @@ $("#bulk-check").addEventListener("click", async function () {
   try {
     for (const id of ids) {
       n++;
-      b.textContent = "Обновляю " + n + "/" + ids.length + "…";
+      b.textContent = t("bulkUpdating", n, ids.length);
       await browser.runtime
         .sendMessage({ type: "checkOne", id: id })
         .catch(function () { return null; });
     }
   } finally {
     b.disabled = false;
-    b.textContent = "Обновить";
+    b.textContent = t("bulkRefresh");
   }
   await refresh();
 });
@@ -911,54 +852,41 @@ $("#bulk-delete").addEventListener("click", async function () {
   const b = $("#bulk-delete");
   if (Date.now() - armBulkDelete > 3000) {
     armBulkDelete = Date.now();
-    b.textContent = "Точно не следить?";
+    b.textContent = t("confirmUntrack");
     setTimeout(function () {
-      b.textContent = "Не следить";
+      b.textContent = t("untrack");
       armBulkDelete = 0;
     }, 3000);
     return;
   }
   armBulkDelete = 0;
-  b.textContent = "Не следить";
+  b.textContent = t("untrack");
   const ids = Array.from(selected);
   selected.clear();
   if (ids.indexOf(currentId) !== -1) {
     currentId = null;
     $("#detail").hidden = true;
   }
-  await withFreshItems(function (fresh) {
-    const keep = fresh.filter(function (i) { return ids.indexOf(i.id) === -1; });
-    if (keep.length === fresh.length) return false;
-    fresh.length = 0;
-    Array.prototype.push.apply(fresh, keep);
-    return true;
-  });
+  await bgRemoveItems(ids);
   await refresh();
 });
 
 $("#d-fav").addEventListener("click", async function () {
   if (!currentId) return;
-  await withFreshItems(function (fresh) {
-    const it = fresh.find(function (x) { return x.id === currentId; });
-    if (!it) return false;
-    it.fav = !it.fav;
-    return true;
-  });
+  const it = items.find(function (x) { return x.id === currentId; });
+  if (!it) return;
+  await bgUpdateItem(currentId, { fav: !it.fav });
   await refresh();
 });
 
 $("#d-pause").addEventListener("click", async function () {
   if (!currentId) return;
-  await withFreshItems(function (fresh) {
-    const it = fresh.find(function (x) { return x.id === currentId; });
-    if (!it) return false;
-    it.paused = !it.paused;
-    return true;
-  });
+  const it = items.find(function (x) { return x.id === currentId; });
+  if (!it) return;
+  await bgUpdateItem(currentId, { paused: !it.paused });
   await refresh();
 });
 
-// интерактивный график: тултип с ценой и датой под курсором
 $("#d-chart").addEventListener("mousemove", function (e) {
   if (!chartData) return;
   const rect = e.target.getBoundingClientRect();
@@ -977,7 +905,7 @@ $("#d-chart").addEventListener("mousemove", function (e) {
   const pt = chartData.pts[best];
   tip.hidden = false;
   tip.textContent =
-    new Date(pt.t).toLocaleString("ru-RU", {
+    new Date(pt.t).toLocaleString(fmtLocale(), {
       day: "numeric",
       month: "short",
       hour: "2-digit",
@@ -1019,7 +947,7 @@ $("#d-refresh").addEventListener("click", async function () {
     b.classList.remove("spin");
   }
   if (!res || !res.ok) {
-    $("#d-note").textContent = (res && res.error) || "не удалось обновить";
+    $("#d-note").textContent = (res && res.error) || t("updateFailed");
   }
 });
 
@@ -1030,7 +958,7 @@ $("#d-save").addEventListener("click", async function () {
   if (raw) {
     const n = parseFloat(raw);
     if (!isFinite(n) || n <= 0) {
-      $("#d-note").textContent = "Некорректная целевая цена";
+      $("#d-note").textContent = t("invalidTarget");
       return;
     }
     target = Math.round(n * 100) / 100;
@@ -1039,20 +967,17 @@ $("#d-save").addEventListener("click", async function () {
   const emoji = $("#d-emoji").value.trim();
   const name = $("#d-name").value.trim();
   const note = $("#d-note-text").value.trim();
-  await withFreshItems(function (fresh) {
-    const it = fresh.find(function (x) { return x.id === currentId; });
-    if (!it) return false;
-    it.target = target;
-    it.folder = folder;
-    it.emoji = emoji || null;
-    it.customTitle = name || null;
-    it.note = note || null;
-    return true;
+  await bgUpdateItem(currentId, {
+    target: target,
+    folder: folder,
+    emoji: emoji || null,
+    customTitle: name || null,
+    note: note || null
   });
   const b = $("#d-save");
   b.textContent = "✓";
   setTimeout(function () {
-    b.textContent = "Сохранить";
+    b.textContent = t("save");
   }, 900);
   await refresh();
 });
@@ -1062,9 +987,9 @@ $("#d-delete").addEventListener("click", async function () {
   const b = $("#d-delete");
   if (Date.now() - armDelete > 3000) {
     armDelete = Date.now();
-    b.textContent = "Точно удалить?";
+    b.textContent = t("deleteConfirm");
     setTimeout(function () {
-      if (armDelete) b.textContent = "Удалить";
+      if (armDelete) b.textContent = t("delete");
       armDelete = 0;
     }, 3000);
     return;
@@ -1072,15 +997,13 @@ $("#d-delete").addEventListener("click", async function () {
   const id = currentId;
   currentId = null;
   armDelete = 0;
-  b.textContent = "Удалить";
+  b.textContent = t("delete");
   $("#detail").hidden = true;
-  await withFreshItems(function (fresh) {
-    const i = fresh.findIndex(function (x) { return x.id === id; });
-    if (i === -1) return false;
-    fresh.splice(i, 1);
-    return true;
-  });
+  await bgRemoveItems([id]);
   await refresh();
 });
 
+document.documentElement.lang = uiLocale();
+document.title = t("pageTitle");
+applyDom();
 refresh();

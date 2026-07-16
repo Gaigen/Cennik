@@ -1,7 +1,5 @@
 "use strict";
 
-/* Ценник — логика попапа. */
-
 const DEFAULTS = {
   intervalMin: 180,
   browserNotif: true,
@@ -16,6 +14,19 @@ const DEFAULTS = {
 let items = [];
 let settings = Object.assign({}, DEFAULTS);
 let currentId = null;
+let refreshTimer = null;
+
+function bgUpdateItem(id, patch) {
+  return browser.runtime.sendMessage({ type: "updateItem", id: id, patch: patch });
+}
+
+function bgRemoveItems(ids) {
+  return browser.runtime.sendMessage({ type: "removeItems", ids: ids });
+}
+
+function bgClearItems() {
+  return browser.runtime.sendMessage({ type: "clearItems" });
+}
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -29,21 +40,21 @@ function el(tag, cls, text) {
 function fmt(p, cur) {
   const c = cur || "RUB";
   try {
-    return new Intl.NumberFormat("ru-RU", {
+    return new Intl.NumberFormat(fmtLocale(), {
       style: "currency",
       currency: c,
       minimumFractionDigits: 0,
       maximumFractionDigits: 2
     }).format(p);
   } catch (e) {
-    return new Intl.NumberFormat("ru-RU").format(p) + " " + c;
+    return new Intl.NumberFormat(fmtLocale()).format(p) + " " + c;
   }
 }
 
 function curSymbol(cur) {
   const c = cur || "RUB";
   try {
-    const parts = new Intl.NumberFormat("ru-RU", { style: "currency", currency: c }).formatToParts(0);
+    const parts = new Intl.NumberFormat(fmtLocale(), { style: "currency", currency: c }).formatToParts(0);
     const part = parts.find((x) => x.type === "currency");
     return part ? part.value : c;
   } catch (e) {
@@ -58,30 +69,29 @@ function storeName(item) {
     try {
       return new URL(item.url).hostname.replace(/^www\./, "");
     } catch (e) {
-      return "магазин";
+      return t("storeGeneric");
     }
   }
   return item.source;
 }
 
-// Имя для показа: эмодзи + своё название, ⏸ если на паузе.
 function dispName(item) {
   return (
-    (item.paused ? "⏸ " : "") +
+    (item.paused ? t("pausePrefix") : "") +
     (item.emoji ? item.emoji + " " : "") +
-    (item.customTitle || item.title || "Без названия")
+    (item.customTitle || item.title || t("untitled"))
   );
 }
 
-function relTime(t) {
-  if (!t) return "—";
-  const s = Math.floor((Date.now() - t) / 1000);
-  if (s < 90) return "только что";
+function relTime(ts) {
+  if (!ts) return t("dash");
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 90) return t("relJustNow");
   const m = Math.floor(s / 60);
-  if (m < 60) return m + " мин назад";
+  if (m < 60) return t("relMinsAgo", m);
   const h = Math.floor(m / 60);
-  if (h < 24) return h + " ч назад";
-  return new Date(t).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  if (h < 24) return t("relHoursAgo", h);
+  return new Date(ts).toLocaleDateString(fmtLocale(), { day: "numeric", month: "short" });
 }
 
 function deltaPct(item) {
@@ -93,8 +103,6 @@ function deltaPct(item) {
   if (!first) return 0;
   return ((last - first) / first) * 100;
 }
-
-// ---------- тема ----------
 
 function isDark() {
   const t = settings.theme || "auto";
@@ -113,8 +121,6 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", fun
     renderMain();
   }
 });
-
-// ---------- SVG графики (строятся только из чисел) ----------
 
 function sparkSvg(item) {
   const pts = (item.history || []).slice(-30);
@@ -153,7 +159,7 @@ function chartSvg(item) {
   const w = 316;
   const h = 148;
   if (pts.length < 2) {
-    return '<div class="bar-note">Пока одна точка — график появится, когда цена изменится.</div>';
+    return '<div class="bar-note">' + t("chartOnePoint") + "</div>";
   }
   const vals = pts.map((x) => x.p);
   const min = Math.min.apply(null, vals);
@@ -174,7 +180,7 @@ function chartSvg(item) {
     "M" + line + " L" + last[0].toFixed(1) + "," + (h - 4) + " 8," + (h - 4) + " Z";
   return (
     '<svg width="100%" height="' + h + '" viewBox="0 0 ' + w + " " + h +
-    '" preserveAspectRatio="none" aria-label="График цены">' +
+    '" preserveAspectRatio="none" aria-label="' + t("chartAria") + '">' +
     '<line x1="0" y1="38" x2="' + w + '" y2="38" stroke="' + grid + '"/>' +
     '<line x1="0" y1="76" x2="' + w + '" y2="76" stroke="' + grid + '"/>' +
     '<line x1="0" y1="114" x2="' + w + '" y2="114" stroke="' + grid + '"/>' +
@@ -184,8 +190,6 @@ function chartSvg(item) {
     "</svg>"
   );
 }
-
-// ---------- загрузка и рендер ----------
 
 async function load() {
   const raw = await browser.storage.local.get({ items: [], settings: {} });
@@ -212,10 +216,9 @@ function renderMain() {
 
   if (items.length > 0) {
     const latest = Math.max.apply(null, items.map((x) => x.lastChecked || 0));
-    $("#sub-text").textContent =
-      "Проверено " + relTime(latest) + " · данные локально";
+    $("#sub-text").textContent = t("relChecked", relTime(latest));
   } else {
-    $("#sub-text").textContent = "Данные хранятся только у тебя";
+    $("#sub-text").textContent = t("relLocalOnly");
   }
 
   const sorted = items.slice().sort((a, b) => (b.added || 0) - (a.added || 0));
@@ -228,7 +231,13 @@ function renderMain() {
     const meta = el("div", "item-meta");
     meta.appendChild(el("span", "chip", storeName(item)));
     if (item.target != null) {
-      meta.appendChild(el("span", "goal", "цель " + fmt(item.target, item.currency)));
+      meta.appendChild(el("span", "goal", t("goalPrefix") + fmt(item.target, item.currency)));
+    }
+    if (item.lastError) {
+      const err = el("span", "chip", "⚠");
+      err.style.color = "var(--red)";
+      err.title = t(item.lastError);
+      meta.appendChild(err);
     }
     mid.appendChild(meta);
 
@@ -262,14 +271,14 @@ function honesty(item) {
   if (notBelow >= 0.75) {
     return {
       good: true,
-      title: "Цена сейчас хорошая",
-      text: "Текущая цена не выше, чем в " + pct + "% замеров за всю историю наблюдения."
+      title: t("honestGoodTitle"),
+      text: t("honestGoodText", pct)
     };
   }
   return {
     good: false,
-    title: "Бывало дешевле",
-    text: "Цена опускалась ниже текущей в " + (100 - pct) + "% замеров — спешить некуда."
+    title: t("honestBadTitle"),
+    text: t("honestBadText", 100 - pct)
   };
 }
 
@@ -282,7 +291,7 @@ function openDetail(id) {
   $("#d-store").textContent =
     item.source === "wb" ? "Wildberries" : item.source === "ozon" ? "Ozon" : storeName(item);
   $("#d-added").textContent =
-    "добавлен " + new Date(item.added).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+    t("addedOn", new Date(item.added).toLocaleDateString(fmtLocale(), { day: "numeric", month: "short" }));
   $("#d-price").textContent = fmt(item.lastPrice, item.currency);
   $("#d-target-cur").textContent = curSymbol(item.currency);
 
@@ -291,7 +300,8 @@ function openDetail(id) {
   const cls = d < -0.5 ? "down" : d > 0.5 ? "up" : "flat";
   dl.className = "delta " + cls;
   const sign = d > 0 ? "+" : "\u2212";
-  dl.textContent = (Math.abs(d) < 0.5 ? "без изменений" : sign + Math.abs(Math.round(d)) + "% за период");
+  const pctStr = sign + Math.abs(Math.round(d));
+  dl.textContent = Math.abs(d) < 0.5 ? t("noChange") : t("deltaPeriod", pctStr);
 
   $("#d-target").value = item.target != null ? String(item.target) : "";
   renderTargetBar(item);
@@ -299,7 +309,7 @@ function openDetail(id) {
   $("#d-chart").innerHTML = chartSvg(item);
   const h = item.history || [];
   const vals = h.map((x) => x.p);
-  $("#d-chart-note").textContent = h.length + " замеров";
+  $("#d-chart-note").textContent = t("samples", h.length);
   if (vals.length) {
     $("#d-min").textContent = fmt(Math.min.apply(null, vals), item.currency);
     $("#d-max").textContent = fmt(Math.max.apply(null, vals), item.currency);
@@ -316,6 +326,14 @@ function openDetail(id) {
     $("#d-honest-text").textContent = verdict.text;
   } else {
     hv.hidden = true;
+  }
+
+  const errEl = $("#d-error");
+  if (item.lastError) {
+    errEl.hidden = false;
+    errEl.textContent = t("checkFailedNote", t(item.lastError));
+  } else {
+    errEl.hidden = true;
   }
 
   showScreen("scr-detail");
@@ -336,7 +354,7 @@ function renderTargetBar(item) {
   note.hidden = false;
   if (cur <= target) {
     $("#d-bar").style.width = "100%";
-    note.textContent = "Цель достигнута! Сейчас " + fmt(cur, item.currency) + " при цели " + fmt(target, item.currency);
+    note.textContent = t("targetReached", fmt(cur, item.currency), fmt(target, item.currency));
     return;
   }
   let progress = 0;
@@ -344,10 +362,8 @@ function renderTargetBar(item) {
     progress = Math.max(0, Math.min(1, (start - cur) / (start - target)));
   }
   $("#d-bar").style.width = Math.round(progress * 100) + "%";
-  note.textContent = "Осталось " + fmt(Math.round((cur - target) * 100) / 100, item.currency) + " до цели — придёт уведомление";
+  note.textContent = t("targetLeft", fmt(Math.round((cur - target) * 100) / 100, item.currency));
 }
-
-// ---------- настройки ----------
 
 function renderToggle(btn, on) {
   btn.classList.toggle("off", !on);
@@ -366,18 +382,16 @@ function renderSettings() {
 function renderTgStatus() {
   const connected = Boolean(settings.tgToken && settings.tgChatId);
   $("#tg-dot").hidden = !connected;
-  $("#tg-status").textContent = connected ? "Telegram подключён" : "Telegram не подключён";
+  $("#tg-status").textContent = connected ? t("tgConnected") : t("tgDisconnected");
   $("#tg-substatus").textContent = connected
-    ? (settings.tgName || "чат " + settings.tgChatId) + " · токен только на этом устройстве"
-    : "Уведомления на телефон через твоего бота";
+    ? t("tgSubConnected", settings.tgName || t("tgChat", settings.tgChatId))
+    : t("tgSubDisconnected");
   $("#tg-test").hidden = !connected;
 }
 
 async function saveSettings() {
-  await browser.storage.local.set({ settings: settings });
+  await browser.runtime.sendMessage({ type: "updateSettings", patch: settings });
 }
-
-// ---------- действия ----------
 
 function parseLink(text) {
   const s = String(text).trim();
@@ -392,7 +406,10 @@ function parseLink(text) {
 }
 
 async function init() {
+  document.documentElement.lang = uiLocale();
+  applyDom();
   await load();
+  $("#version").textContent = t("versionFootPopup", browser.runtime.getManifest().version);
 
   $("#btn-settings").addEventListener("click", function () {
     showScreen("scr-settings");
@@ -423,7 +440,6 @@ async function init() {
     window.close();
   });
 
-  // пипетка: просим контент-скрипт активной вкладки включить режим выбора
   $("#btn-pick").addEventListener("click", async function () {
     const tabs = await browser.tabs.query({ active: true, currentWindow: true }).catch(function () { return []; });
     const tab = tabs && tabs[0];
@@ -433,7 +449,7 @@ async function init() {
     if (ok) {
       window.close();
     } else {
-      $("#sub-text").textContent = "Пипетка тут не работает (WB и Ozon отслеживаются сами)";
+      $("#sub-text").textContent = t("pickUnavailable");
     }
   });
 
@@ -452,7 +468,7 @@ async function init() {
       b.classList.remove("spin");
     }
     if (!res || !res.ok) {
-      $("#d-chart-note").textContent = (res && res.error) || "не удалось обновить";
+      $("#d-chart-note").textContent = (res && res.error) || t("updateFailed");
     }
   });
 
@@ -461,7 +477,7 @@ async function init() {
     const parsed = parseLink(input.value.trim());
     if (!parsed) {
       input.value = "";
-      input.placeholder = "Вставь ссылку на страницу товара";
+      input.placeholder = t("pasteLinkPlaceholder");
       return;
     }
     const btn = $("#add-btn");
@@ -471,13 +487,13 @@ async function init() {
       .sendMessage({ type: "addItem", source: parsed.source, pid: parsed.pid || null, url: parsed.url || null, titleHint: null, priceHint: null })
       .catch(() => null);
     btn.disabled = false;
-    btn.textContent = "Следить";
+    btn.textContent = t("trackBtn");
     if (res && res.ok) {
       input.value = "";
-      input.placeholder = "Ссылка на страницу товара";
+      input.placeholder = t("addLinkPlaceholder");
       await load();
     } else {
-      input.placeholder = (res && res.error) || "Не получилось — проверь ссылку";
+      input.placeholder = (res && res.error) || t("addLinkFail");
       input.value = "";
     }
   });
@@ -486,19 +502,19 @@ async function init() {
     if (e.key === "Enter") $("#add-btn").click();
   });
 
-  // —— детальный экран ——
   $("#d-target-save").addEventListener("click", async function () {
     const item = items.find((x) => x.id === currentId);
     if (!item) return;
     const v = $("#d-target").value.trim().replace(",", ".");
     const n = parseFloat(v);
-    item.target = v && isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
-    await browser.storage.local.set({ items: items });
+    const target = v && isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+    await bgUpdateItem(currentId, { target: target });
+    item.target = target;
     renderTargetBar(item);
     const b = $("#d-target-save");
     b.textContent = "\u2713";
     setTimeout(function () {
-      b.textContent = "Сохранить";
+      b.textContent = t("save");
     }, 900);
   });
 
@@ -508,13 +524,13 @@ async function init() {
   });
 
   $("#d-remove").addEventListener("click", async function () {
-    items = items.filter((x) => x.id !== currentId);
-    await browser.storage.local.set({ items: items });
+    const id = currentId;
+    currentId = null;
+    await bgRemoveItems([id]);
     renderMain();
     showScreen("scr-main");
   });
 
-  // —— настройки ——
   $("#set-bnotif").addEventListener("click", async function () {
     settings.browserNotif = !settings.browserNotif;
     renderToggle(this, settings.browserNotif);
@@ -551,7 +567,7 @@ async function init() {
     const note = $("#tg-note");
     if (!token) {
       note.className = "tg-note err";
-      note.textContent = "Сначала вставь токен бота от @BotFather.";
+      note.textContent = t("tgNeedToken");
       return;
     }
     const btn = $("#tg-connect");
@@ -559,9 +575,9 @@ async function init() {
     btn.textContent = "…";
     const res = await browser.runtime
       .sendMessage({ type: "tgDetect", token: token })
-      .catch(() => ({ ok: false, error: "Ошибка связи" }));
+      .catch(() => ({ ok: false, error: t("errTgNetwork") }));
     btn.disabled = false;
-    btn.textContent = "Подключить";
+    btn.textContent = t("tgConnect");
     if (res && res.ok) {
       settings.tgToken = token;
       settings.tgChatId = res.chatId;
@@ -569,10 +585,10 @@ async function init() {
       await saveSettings();
       renderTgStatus();
       note.className = "tg-note ok";
-      note.textContent = "Готово! Уведомления будут приходить в " + res.name + ". Нажми «Тест» для проверки.";
+      note.textContent = t("tgConnectOk", res.name);
     } else {
       note.className = "tg-note err";
-      note.textContent = (res && res.error) || "Не получилось. Проверь токен и отправь боту /start.";
+      note.textContent = (res && res.error) || t("tgConnectFail");
     }
   });
 
@@ -584,9 +600,7 @@ async function init() {
     const ok = await browser.runtime.sendMessage({ type: "tgTest" }).catch(() => false);
     const note = $("#tg-note");
     note.className = ok ? "tg-note ok" : "tg-note err";
-    note.textContent = ok
-      ? "Сообщение отправлено — проверь Telegram."
-      : "Не отправилось. Проверь токен и что боту отправлен /start.";
+    note.textContent = ok ? t("tgTestOk") : t("tgTestFail");
   });
 
   $("#btn-export").addEventListener("click", function () {
@@ -601,22 +615,61 @@ async function init() {
     }, 1000);
   });
 
+  $("#btn-import-trigger").addEventListener("click", function () {
+    $("#btn-import").click();
+  });
+
+  $("#btn-import").addEventListener("change", async function (e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const note = $("#import-note");
+    try {
+      const data = JSON.parse(await file.text());
+      const added = await browser.runtime.sendMessage({
+        type: "importItems",
+        items: data.items || []
+      });
+      await load();
+      note.className = "tg-note ok";
+      note.textContent = t("importOk", added || 0);
+      note.hidden = false;
+    } catch (err) {
+      note.className = "tg-note err";
+      note.textContent = t("importFail");
+      note.hidden = false;
+    }
+  });
+
   $("#btn-clear").addEventListener("click", async function () {
     const b = $("#btn-clear");
     if (b.dataset.armed !== "1") {
       b.dataset.armed = "1";
-      b.textContent = "Точно удалить?";
+      b.textContent = t("clearConfirm");
       setTimeout(function () {
         b.dataset.armed = "";
-        b.textContent = "Очистить";
+        b.textContent = t("clearBtn");
       }, 3000);
       return;
     }
-    items = [];
-    await browser.storage.local.set({ items: items });
+    await bgClearItems();
     b.dataset.armed = "";
-    b.textContent = "Очистить";
+    b.textContent = t("clearBtn");
     renderMain();
+  });
+
+  browser.storage.onChanged.addListener(function (changes, area) {
+    if (area !== "local") return;
+    if (!changes.items && !changes.settings) return;
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async function () {
+      refreshTimer = null;
+      const prevId = currentId;
+      await load();
+      if (prevId && !document.getElementById("scr-detail").hidden) {
+        openDetail(prevId);
+      }
+    }, 150);
   });
 }
 

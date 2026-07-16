@@ -1,14 +1,6 @@
 "use strict";
 
-/*
- * Ценник — контент-скрипт для Wildberries.
- * На странице товара показывает плавающую кнопку «Следить за ценой».
- * WB — SPA, поэтому следим за сменой URL по таймеру.
- */
-
 (function () {
-  console.log("[Ценник] контент-скрипт загружен");
-
   let currentNm = null;
   let root = null;
 
@@ -47,7 +39,7 @@
       '<rect x="1" y="1" width="24" height="24" rx="7" fill="#2783DE"/>' +
       '<path d="M7 15.5 11 11l3 3 5-6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
       "</svg>" +
-      '<button type="button">Следить за ценой</button>';
+      '<button type="button">' + t("trackPriceBtn") + "</button>";
     document.documentElement.appendChild(root);
 
     const btn = root.querySelector("button");
@@ -55,7 +47,7 @@
     function setDone(text) {
       btn.disabled = true;
       btn.classList.add("cennik-done");
-      btn.textContent = text || "✓ Отслеживается";
+      btn.textContent = text || t("tracking");
     }
 
     browser.runtime
@@ -67,7 +59,7 @@
 
     btn.addEventListener("click", () => {
       btn.disabled = true;
-      btn.textContent = "Добавляю…";
+      btn.textContent = t("adding");
       browser.runtime
         .sendMessage({
           type: "addItem",
@@ -79,15 +71,15 @@
         })
         .then((res) => {
           if (res && res.ok) {
-            setDone("✓ Следим! Открой попап расширения");
+            setDone(t("trackDonePopup"));
           } else {
             btn.disabled = false;
-            btn.textContent = "Ошибка — попробовать ещё раз";
+            btn.textContent = t("trackError");
           }
         })
         .catch(() => {
           btn.disabled = false;
-          btn.textContent = "Ошибка — попробовать ещё раз";
+          btn.textContent = t("trackError");
         });
     });
   }

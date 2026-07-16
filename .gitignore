@@ -1,0 +1,8 @@
+dist/
+.DS_Store
+Thumbs.db
+*.zip
+amo.md
+.idea/
+.vscode/
+*.log
