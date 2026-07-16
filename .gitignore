@@ -1,4 +1,6 @@
 dist/
+dist-chrome/
+.tmp-resvg/
 .DS_Store
 Thumbs.db
 *.zip

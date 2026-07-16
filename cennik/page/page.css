@@ -199,3 +199,48 @@ button.danger { background: none; border: 1px solid var(--bad); color: var(--bad
   font-size: 13px;
 }
 #d-note-text:focus { outline: none; border-color: var(--accent); }
+
+/* Scrollbars — Chrome needs explicit scroll containers */
+#folders,
+#list,
+#detail {
+  scrollbar-width: thin;
+  scrollbar-color: #b0b5bc transparent;
+}
+[data-theme="dark"] #folders,
+[data-theme="dark"] #list,
+[data-theme="dark"] #detail {
+  scrollbar-color: #4a4e54 transparent;
+}
+#folders::-webkit-scrollbar,
+#list::-webkit-scrollbar,
+#detail::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+#folders::-webkit-scrollbar-track,
+#list::-webkit-scrollbar-track,
+#detail::-webkit-scrollbar-track {
+  background: transparent;
+}
+#folders::-webkit-scrollbar-thumb,
+#list::-webkit-scrollbar-thumb,
+#detail::-webkit-scrollbar-thumb {
+  background-color: #b0b5bc;
+  border-radius: 999px;
+}
+#folders::-webkit-scrollbar-thumb:hover,
+#list::-webkit-scrollbar-thumb:hover,
+#detail::-webkit-scrollbar-thumb:hover {
+  background-color: #9399a1;
+}
+[data-theme="dark"] #folders::-webkit-scrollbar-thumb,
+[data-theme="dark"] #list::-webkit-scrollbar-thumb,
+[data-theme="dark"] #detail::-webkit-scrollbar-thumb {
+  background-color: #4a4e54;
+}
+[data-theme="dark"] #folders::-webkit-scrollbar-thumb:hover,
+[data-theme="dark"] #list::-webkit-scrollbar-thumb:hover,
+[data-theme="dark"] #detail::-webkit-scrollbar-thumb:hover {
+  background-color: #5f6369;
+}

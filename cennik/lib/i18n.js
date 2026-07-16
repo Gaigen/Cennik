@@ -16,6 +16,7 @@ function fmtLocale() {
 }
 
 function applyDom(root) {
+  if (typeof document === "undefined") return;
   root = root || document;
   root.querySelectorAll("[data-i18n]").forEach(function (el) {
     el.textContent = t(el.getAttribute("data-i18n"));

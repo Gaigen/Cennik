@@ -34,6 +34,24 @@ Most stores are checked with plain background requests. Some SPA / anti-bot stor
 npx web-ext build --source-dir cennik --artifacts-dir dist --overwrite-dest
 ```
 
+## Chrome (MV3) — development build
+
+Firefox stays in `cennik/` (MV2). Chrome uses the same source plus a thin wrapper:
+
+```powershell
+.\build-chrome.ps1
+```
+
+Then **Chrome** → `chrome://extensions` → **Load unpacked** → `dist-chrome/`.
+
+`background.js` is shared. Chrome runs it as a service worker via `sw.js`; `storage.session` keeps pending checks and notification URLs across worker restarts. Web stores without `DOMParser` in the worker fall back to the background-tab path automatically.
+
+Regenerate PNG icons after editing `icons/icon.svg`:
+
+```bash
+node scripts/gen-icons.mjs
+```
+
 ## Language
 
 UI follows your Firefox language (Russian or English). Set Firefox to **Settings → Language** to switch.

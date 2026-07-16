@@ -14,7 +14,118 @@ const DEFAULTS = {
 const ALARM = "cennik-check";
 const CHECK_TIMEOUT_MS = 20000;
 let checkPromise = null;
-const notifUrls = new Map();
+
+var sessionMem = { pending: [], openTabs: [], notifUrls: {} };
+var sessionApi = (function () {
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.session) {
+      return chrome.storage.session;
+    }
+  } catch (e) {
+    /* not in extension context */
+  }
+  if (browser.storage && browser.storage.session) return browser.storage.session;
+  return null;
+})();
+var hasSessionStorage = Boolean(sessionApi);
+
+async function sessionGet(defaults) {
+  const out = Object.assign({}, defaults);
+  if (hasSessionStorage) {
+    try {
+      const raw = await sessionApi.get(Object.keys(defaults));
+      if (raw && typeof raw === "object") {
+        for (const k of Object.keys(defaults)) {
+          if (Object.prototype.hasOwnProperty.call(raw, k)) out[k] = raw[k];
+        }
+      }
+    } catch (e) {
+      /* use defaults */
+    }
+  } else {
+    for (const k of Object.keys(defaults)) {
+      if (sessionMem[k] !== undefined) out[k] = sessionMem[k];
+    }
+  }
+  return out;
+}
+
+async function sessionSet(obj) {
+  if (hasSessionStorage) {
+    try {
+      await sessionApi.set(obj);
+    } catch (e) {
+      /* ignore */
+    }
+    return;
+  }
+  for (const k of Object.keys(obj)) {
+    if (Object.prototype.hasOwnProperty.call(obj, k)) sessionMem[k] = obj[k];
+  }
+}
+
+async function pendingAdd(id) {
+  const raw = await sessionGet({ pending: [] });
+  const pending = (raw.pending || []).slice();
+  if (pending.indexOf(id) === -1) pending.push(id);
+  await sessionSet({ pending: pending });
+}
+
+async function pendingRemove(id) {
+  const raw = await sessionGet({ pending: [] });
+  await sessionSet({
+    pending: (raw.pending || []).filter(function (x) {
+      return x !== id;
+    })
+  });
+}
+
+async function openTabAdd(tabId) {
+  const raw = await sessionGet({ openTabs: [] });
+  const tabs = (raw.openTabs || []).slice();
+  if (tabs.indexOf(tabId) === -1) tabs.push(tabId);
+  await sessionSet({ openTabs: tabs });
+}
+
+async function openTabRemove(tabId) {
+  const raw = await sessionGet({ openTabs: [] });
+  await sessionSet({
+    openTabs: (raw.openTabs || []).filter(function (x) {
+      return x !== tabId;
+    })
+  });
+}
+
+async function closeOrphanTabs() {
+  const raw = await sessionGet({ openTabs: [] });
+  for (const tabId of raw.openTabs || []) {
+    try {
+      await browser.tabs.remove(tabId);
+    } catch (e) {
+      /* tab may already be gone */
+    }
+  }
+  await sessionSet({ openTabs: [] });
+}
+
+async function notifUrlSet(id, url) {
+  const raw = await sessionGet({ notifUrls: {} });
+  const map = Object.assign({}, raw.notifUrls || {});
+  map[id] = url;
+  await sessionSet({ notifUrls: map });
+}
+
+async function notifUrlGet(id) {
+  const raw = await sessionGet({ notifUrls: {} });
+  return (raw.notifUrls || {})[id];
+}
+
+async function notifUrlDelete(id) {
+  const raw = await sessionGet({ notifUrls: {} });
+  const map = Object.assign({}, raw.notifUrls || {});
+  delete map[id];
+  await sessionSet({ notifUrls: map });
+}
 
 async function getAll() {
   const raw = await browser.storage.local.get({ items: [], settings: {} });
@@ -430,6 +541,9 @@ function normalizeWebUrl(raw) {
 }
 
 async function fetchGeneric(url, pickSel) {
+  if (typeof DOMParser === "undefined") {
+    throw new Error("errNoPricePage");
+  }
   const res = await fetchWithTimeout(url, {
     credentials: "include",
     headers: { Accept: "text/html" }
@@ -463,8 +577,13 @@ function fetchViaTab(url, pickSel) {
 async function tabFetchNow(url, pickSel) {
   if (navigator.onLine === false) throw new Error("errNoNetwork");
   const tab = await browser.tabs.create({ url: url, active: false });
-  const started = Date.now();
   try {
+    try {
+      await openTabAdd(tab.id);
+    } catch (e) {
+      /* session bookkeeping must not block tab cleanup */
+    }
+    const started = Date.now();
     while (Date.now() - started < TAB_FETCH_MS) {
       await sleep(2000);
       try {
@@ -484,7 +603,16 @@ async function tabFetchNow(url, pickSel) {
     }
     throw new Error("errNoPricePage");
   } finally {
-    browser.tabs.remove(tab.id).catch(function () {});
+    try {
+      await browser.tabs.remove(tab.id);
+    } catch (e) {
+      /* tab may already be gone */
+    }
+    try {
+      await openTabRemove(tab.id);
+    } catch (e) {
+      /* ignore */
+    }
   }
 }
 
@@ -683,11 +811,11 @@ async function notifyAll(settings, title, message, url) {
     try {
       const id = await browser.notifications.create({
         type: "basic",
-        iconUrl: browser.runtime.getURL("icons/icon.svg"),
+        iconUrl: browser.runtime.getURL("icons/icon128.png"),
         title: title,
         message: message
       });
-      if (url) notifUrls.set(id, url);
+      if (url) await notifUrlSet(id, url);
     } catch (e) {
       /* notifications may be disabled by the OS */
     }
@@ -695,17 +823,19 @@ async function notifyAll(settings, title, message, url) {
   await tgSend(settings, title + "\n" + message + (url ? "\n" + url : ""));
 }
 
-browser.notifications.onClicked.addListener((id) => {
-  const url = notifUrls.get(id);
-  if (url) {
-    browser.tabs.create({ url });
-    notifUrls.delete(id);
-  }
-  browser.notifications.clear(id);
+browser.notifications.onClicked.addListener(function (id) {
+  (async function () {
+    const url = await notifUrlGet(id);
+    if (url) {
+      browser.tabs.create({ url: url });
+      await notifUrlDelete(id);
+    }
+    browser.notifications.clear(id);
+  })();
 });
 
 browser.notifications.onClosed.addListener(function (id) {
-  notifUrls.delete(id);
+  notifUrlDelete(id);
 });
 
 async function tgSend(settings, text) {
@@ -895,6 +1025,7 @@ function queueCheck(item, settings, force) {
   if (inFlight.has(item.id)) return inFlight.get(item.id);
   const host = itemHost(item);
   const id = item.id;
+  pendingAdd(id);
   const prev = hostQueues.get(host) || Promise.resolve();
   const run = prev.then(async function () {
     try {
@@ -911,6 +1042,7 @@ function queueCheck(item, settings, force) {
       throw e;
     } finally {
       await sleep(HOST_DELAY_MS);
+      await pendingRemove(id);
     }
   });
   hostQueues.set(host, run.catch(function () {}));
@@ -943,7 +1075,8 @@ function checkAll() {
     );
     return { checked: items.length, changed: changed, errors: errors };
   })();
-  return checkPromise.finally(function () {
+  return checkPromise.finally(async function () {
+    await closeOrphanTabs();
     checkPromise = null;
   });
 }
@@ -1062,6 +1195,21 @@ browser.alarms.onAlarm.addListener((a) => {
 browser.runtime.onInstalled.addListener(() => setupAlarm());
 browser.runtime.onStartup.addListener(() => setupAlarm());
 setupAlarm();
+
+(async function resumePendingChecks() {
+  await closeOrphanTabs();
+  const raw = await sessionGet({ pending: [] });
+  const pending = raw.pending || [];
+  if (!pending.length) return;
+  const { items, settings } = await getAll();
+  for (const id of pending) {
+    const item = items.find(function (x) {
+      return x.id === id;
+    });
+    if (item) queueCheck(item, settings);
+    else pendingRemove(id);
+  }
+})();
 
 browser.runtime.onMessage.addListener((msg) => {
   switch (msg && msg.type) {
