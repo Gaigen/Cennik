@@ -4,6 +4,8 @@
   if (window.top !== window) return;
 
   let currentUrl = null;
+  let pageContent = null;
+  let previousPageContent = null;
   let attempts = 0;
   let root = null;
 
@@ -71,22 +73,33 @@
     return out;
   }
 
+  function isGoldApple(url) {
+    return /(^|\.)goldapple\.ru$/i.test(url.hostname);
+  }
+
   function pageProductId(baseUrl) {
     try {
-      const m = cleanPath(new URL(baseUrl).pathname).match(/\/products?\/(\d+)/i);
+      const url = new URL(baseUrl);
+      const m = cleanPath(url.pathname).match(
+        isGoldApple(url) ? /^\/(\d+)-/ : /\/products?\/(\d+)/i
+      );
       return m ? m[1] : null;
     } catch (e) {
       return null;
     }
   }
 
-  function productIdFromNode(d) {
+  function productIds(d, baseUrl) {
     const ids = [];
     if (d.sku != null) ids.push(String(d.sku));
     if (d.productID != null) ids.push(String(d.productID));
     for (const u of productUrls(d)) {
-      const m = String(u).match(/\/products?\/(\d+)/i);
-      if (m) ids.push(m[1]);
+      try {
+        const id = pageProductId(new URL(u, baseUrl));
+        if (id) ids.push(id);
+      } catch (e) {
+        /* invalid product URL */
+      }
     }
     return ids;
   }
@@ -94,28 +107,33 @@
   // Pick the Product node for this page (SPAs may embed unrelated products).
   function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
     const prods = [];
+    const pid = pageProductId(baseUrl);
+    const skuInPath = pid && isGoldApple(new URL(baseUrl));
     for (const d of candidates) {
       if (!isProductNode(d) || d.offers == null) continue;
       const offer = offerInfo(d.offers);
       if (!offer) continue;
-      prods.push({ d: d, offer: offer });
+      const ids = pid ? productIds(d, baseUrl) : [];
+      if (skuInPath && ids.length && !ids.includes(pid)) continue;
+      prods.push({ d: d, offer: offer, ids: ids });
     }
     if (!prods.length) return null;
-    const matchesPage = function (u) {
+    const matchesPath = function (u, path) {
       try {
-        return pagePaths.indexOf(cleanPath(new URL(u, baseUrl).pathname)) !== -1;
+        return cleanPath(new URL(u, baseUrl).pathname) === path;
       } catch (e) {
         return false;
       }
     };
-    const pid = pageProductId(baseUrl);
     if (pid) {
       for (const p of prods) {
-        if (productIdFromNode(p.d).indexOf(pid) !== -1) return p;
+        if (p.ids.includes(pid)) return p;
       }
     }
-    for (const p of prods) {
-      if (productUrls(p.d).some(matchesPage)) return p;
+    for (const path of pagePaths) {
+      for (const p of prods) {
+        if (productUrls(p.d).some(function (u) { return matchesPath(u, path); })) return p;
+      }
     }
     const hint = normTitle(titleHint);
     if (hint) {
@@ -285,7 +303,7 @@
       }
     }
     if (!best) return null;
-    return { price: best.value, currency: best.currency, title: title || pageTitle() };
+    return { price: best.value, currency: best.currency, title: pageTitle() || title };
   }
 
   function stateProduct() {
@@ -418,7 +436,7 @@
   }
 
   let pickBox = null;
-  let pickTarget = null;
+  let pickUrl = null;
   let pickTries = 0;
   let pickSent = false;
 
@@ -552,23 +570,25 @@
     return txt;
   }
 
-  function priceFromElement(el) {
+  function priceFromElement(el, exact) {
     if (!el) return null;
     let node = el;
     let fallback = null;
-    for (let i = 0; node && node.nodeType === 1 && i < 6; i++) {
+    const depth = exact ? 1 : 6;
+    for (let i = 0; node && node.nodeType === 1 && i < depth; i++) {
       const attr = node.getAttribute && node.getAttribute("content");
       if (attr != null && String(attr).trim() !== "") {
         const p = parseNum(attr);
-        if (p != null) return { price: p, currency: currencyNear(node) };
+        if (p != null) return { price: p, currency: currencyNear(node), element: node };
       }
       const txt = textWithSiblings(node);
       if (txt.length > 0 && txt.length <= 120) {
         const found = priceFromText(txt);
         if (found) {
+          found.element = node;
           if (found.currency) return found;
           const cur = currencyNear(node);
-          if (cur) return { price: found.price, currency: cur };
+          if (cur) return { price: found.price, currency: cur, element: node };
           if (!fallback) fallback = found;
         }
       }
@@ -580,17 +600,26 @@
   function cssPath(el) {
     const parts = [];
     let node = el;
-    while (node && node.nodeType === 1 && node !== document.body && parts.length < 10) {
-      if (node.id) {
-        parts.unshift("#" + CSS.escape(node.id));
+    while (node && node !== document.body) {
+      const id = node.id && "#" + CSS.escape(node.id);
+      if (id && document.querySelectorAll(id).length === 1) {
+        parts.unshift(id);
         return parts.join(" > ");
+      }
+      const classes = Array.from(node.classList, CSS.escape);
+      const tag = node.localName;
+      const segment = classes.length ? tag + "." + classes.join(".") : tag;
+      if (node.parentElement.querySelectorAll(":scope > " + segment).length === 1) {
+        parts.unshift(segment);
+        node = node.parentElement;
+        continue;
       }
       let i = 1;
       let sib = node;
       while ((sib = sib.previousElementSibling)) {
-        if (sib.localName === node.localName) i++;
+        if (sib.localName === tag) i++;
       }
-      parts.unshift(node.localName + ":nth-of-type(" + i + ")");
+      parts.unshift(segment + ":nth-of-type(" + i + ")");
       node = node.parentElement;
     }
     parts.unshift("body");
@@ -609,7 +638,6 @@
     if (!pickBox) return;
     const el = document.elementFromPoint(e.clientX, e.clientY);
     if (!el || pickBox.contains(el)) return;
-    pickTarget = el;
     const r = el.getBoundingClientRect();
     const hl = pickBox.children[0];
     hl.style.display = "block";
@@ -627,24 +655,30 @@
     if (!pickBox) return;
     e.preventDefault();
     e.stopPropagation();
-    const el = pickTarget;
-    if (!el) return;
+    if (pickUrl !== normUrl()) {
+      stopPicker();
+      return;
+    }
+    const el = e.target;
+    if (!document.body.contains(el) || !pageIsReady()) return;
     const found = priceFromElement(el);
-    if (!found) {
+    if (!found || !document.body.contains(found.element)) {
       pickBox.children[1].textContent = t("pickNoNumber");
       return;
     }
-    const sel = cssPath(el);
+    const sel = cssPath(found.element);
+    const url = pickUrl;
     stopPicker();
     browser.runtime
       .sendMessage({
         type: "addItem",
         source: "web",
-        url: normUrl(),
+        url: url,
         titleHint: pageTitle(),
         priceHint: found.price,
         currencyHint: found.currency || null,
-        pickSel: sel
+        pickSel: sel,
+        pickExact: true
       })
       .then(function (res) {
         toast(res && res.ok ? t("trackOkPrice", found.price) : t("trackAddFailed"));
@@ -666,14 +700,16 @@
       pickBox.remove();
       pickBox = null;
     }
-    pickTarget = null;
+    pickUrl = null;
     document.removeEventListener("mousemove", pickMove, true);
     document.removeEventListener("click", pickClick, true);
     document.removeEventListener("keydown", pickKey, true);
   }
 
   function startPicker() {
+    if (normUrl() !== currentUrl) tick();
     stopPicker();
+    pickUrl = normUrl();
     pickBox = document.createElement("div");
     pickBox.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
     const hl = document.createElement("div");
@@ -689,26 +725,27 @@
     document.addEventListener("keydown", pickKey, true);
   }
 
+  function readPickedPrice(selector, exact) {
+    try {
+      const matches = document.querySelectorAll(selector);
+      const found = matches.length === 1 && priceFromElement(matches[0], exact);
+      return found ? { price: found.price, currency: found.currency } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   browser.runtime.onMessage.addListener(function (msg) {
     if (msg && msg.type === "startPicker") {
       startPicker();
       return Promise.resolve(true);
     }
     if (msg && msg.type === "readPrice") {
-      let found = null;
       if (msg.pickSel) {
-        try {
-          const el = document.querySelector(msg.pickSel);
-          found = el ? priceFromElement(el) : null;
-        } catch (e) {
-          found = null;
-        }
+        if ((msg.url && msg.url !== normUrl()) || !pageIsReady()) return Promise.resolve(null);
+        return Promise.resolve(readPickedPrice(msg.pickSel, msg.pickExact));
       }
-      if (!found) {
-        const p = findProduct();
-        if (p) found = { price: p.price, currency: p.currency || null };
-      }
-      return Promise.resolve(found || null);
+      return Promise.resolve(pageIsReady() ? findProduct() : null);
     }
     return undefined;
   });
@@ -718,24 +755,20 @@
     browser.runtime
       .sendMessage({ type: "getItem", id: id })
       .then(function (item) {
-        if (pickSent) return;
+        if (pickSent || normUrl() !== u || !pageIsReady()) return;
         if (!item || !item.pickSel) {
           pickSent = true;
           return;
         }
-        let el = null;
-        try {
-          el = document.querySelector(item.pickSel);
-        } catch (e) {
-          el = null;
-        }
-        const found = el && priceFromElement(el);
+        const found = readPickedPrice(item.pickSel, item.pickExact);
         if (!found) return;
         pickSent = true;
         browser.runtime
           .sendMessage({
             type: "priceSeen",
             id: id,
+            pickSel: item.pickSel,
+            pickExact: item.pickExact,
             price: found.price,
             currency: found.currency || item.currency || null
           })
@@ -762,7 +795,7 @@
     }
   }
 
-  function mount(product) {
+  function mount(url, product) {
     removeWidget();
     const widget = cennikCreateWidget(t("trackPriceBtn"));
     root = widget.root;
@@ -776,14 +809,15 @@
     }
 
     browser.runtime
-      .sendMessage({ type: "isTracked", id: "web:" + normUrl() })
-      .then((tracked) => {
-        if (!tracked) return;
+      .sendMessage({ type: "getItem", id: "web:" + url })
+      .then((item) => {
+        if (!item || normUrl() !== url || root !== widget.root) return;
         setDone();
+        if (item.pickSel) return;
         browser.runtime
           .sendMessage({
             type: "priceSeen",
-            id: "web:" + normUrl(),
+            id: "web:" + url,
             price: product.price,
             currency: product.currency || null
           })
@@ -792,16 +826,19 @@
       .catch(() => {});
 
     btn.addEventListener("click", () => {
+      if (normUrl() !== url || !pageIsReady()) return;
+      const currentProduct = findProduct();
+      if (!currentProduct) return;
       btn.disabled = true;
       btn.textContent = t("adding");
       browser.runtime
         .sendMessage({
           type: "addItem",
           source: "web",
-          url: normUrl(),
-          titleHint: product.title,
-          priceHint: product.price,
-          currencyHint: product.currency || null
+          url: url,
+          titleHint: currentProduct.title,
+          priceHint: currentProduct.price,
+          currencyHint: currentProduct.currency || null
         })
         .then((res) => {
           if (res && res.ok) {
@@ -818,15 +855,41 @@
     });
   }
 
+  function pageIsReady() {
+    if (!previousPageContent) return true;
+    const heading = document.querySelector("h1");
+    if (heading !== previousPageContent.heading || pageTitle() !== previousPageContent.title ||
+        document.title !== previousPageContent.documentTitle) return true;
+    const canonical = document.querySelector('link[rel="canonical"]');
+    try {
+      return Boolean(canonical && canonical.href &&
+        cleanPath(new URL(canonical.href).pathname) === cleanPath(location.pathname));
+    } catch (e) {
+      return false;
+    }
+  }
+
   function tick() {
     const u = normUrl();
     if (u !== currentUrl) {
+      if (currentUrl && root && new URL(currentUrl).pathname !== cleanPath(location.pathname)) {
+        // SPA navigation can change the URL before rendering the next product.
+        previousPageContent = pageContent;
+      }
       currentUrl = u;
       attempts = 0;
       pickTries = 0;
       pickSent = false;
+      stopPicker();
       removeWidget();
     }
+    if (!pageIsReady()) return;
+    previousPageContent = null;
+    pageContent = {
+      heading: document.querySelector("h1"),
+      title: pageTitle(),
+      documentTitle: document.title
+    };
     if (!pickSent && pickTries < 15) {
       pickTries++;
       tryPickSeen(u);
@@ -834,7 +897,7 @@
     if (root || attempts >= 15) return;
     attempts++;
     const product = findProduct();
-    if (product) mount(product);
+    if (product) mount(u, product);
   }
 
   tick();

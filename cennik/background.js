@@ -304,22 +304,33 @@ function productUrls(d) {
   return out;
 }
 
+function isGoldApple(url) {
+  return /(^|\.)goldapple\.ru$/i.test(url.hostname);
+}
+
 function pageProductId(baseUrl) {
   try {
-    const m = cleanPath(new URL(baseUrl).pathname).match(/\/products?\/(\d+)/i);
+    const url = new URL(baseUrl);
+    const m = cleanPath(url.pathname).match(
+      isGoldApple(url) ? /^\/(\d+)-/ : /\/products?\/(\d+)/i
+    );
     return m ? m[1] : null;
   } catch (e) {
     return null;
   }
 }
 
-function productIdFromNode(d) {
+function productIds(d, baseUrl) {
   const ids = [];
   if (d.sku != null) ids.push(String(d.sku));
   if (d.productID != null) ids.push(String(d.productID));
   for (const u of productUrls(d)) {
-    const m = String(u).match(/\/products?\/(\d+)/i);
-    if (m) ids.push(m[1]);
+    try {
+      const id = pageProductId(new URL(u, baseUrl));
+      if (id) ids.push(id);
+    } catch (e) {
+      /* invalid product URL */
+    }
   }
   return ids;
 }
@@ -327,28 +338,33 @@ function productIdFromNode(d) {
 // Pick the Product node for this page (SPAs may embed unrelated products).
 function pickProduct(candidates, baseUrl, pagePaths, titleHint) {
   const prods = [];
+  const pid = pageProductId(baseUrl);
+  const skuInPath = pid && isGoldApple(new URL(baseUrl));
   for (const d of candidates) {
     if (!isProductNode(d) || d.offers == null) continue;
     const offer = offerInfo(d.offers);
     if (!offer) continue;
-    prods.push({ d: d, offer: offer });
+    const ids = pid ? productIds(d, baseUrl) : [];
+    if (skuInPath && ids.length && !ids.includes(pid)) continue;
+    prods.push({ d: d, offer: offer, ids: ids });
   }
   if (!prods.length) return null;
-  const matchesPage = function (u) {
+  const matchesPath = function (u, path) {
     try {
-      return pagePaths.indexOf(cleanPath(new URL(u, baseUrl).pathname)) !== -1;
+      return cleanPath(new URL(u, baseUrl).pathname) === path;
     } catch (e) {
       return false;
     }
   };
-  const pid = pageProductId(baseUrl);
   if (pid) {
     for (const p of prods) {
-      if (productIdFromNode(p.d).indexOf(pid) !== -1) return p;
+      if (p.ids.includes(pid)) return p;
     }
   }
-  for (const p of prods) {
-    if (productUrls(p.d).some(matchesPage)) return p;
+  for (const path of pagePaths) {
+    for (const p of prods) {
+      if (productUrls(p.d).some(function (u) { return matchesPath(u, path); })) return p;
+    }
   }
   const hint = normTitle(titleHint);
   if (hint) {
@@ -460,7 +476,7 @@ function scanState(rootObj, fallbackTitle) {
     }
   }
   if (!best) return null;
-  return { price: best.value, currency: best.currency, title: title || fallbackTitle || null };
+  return { price: best.value, currency: best.currency, title: fallbackTitle || title || null };
 }
 
 function nextDataProduct(doc, titleHint) {
@@ -516,7 +532,7 @@ function productFromDoc(doc, pageUrl) {
   }
   const og = doc.querySelector('meta[property="og:title"]');
   const h1 = doc.querySelector("h1");
-  const titleHint = (og && og.getAttribute("content")) || (h1 && h1.textContent) || "";
+  const titleHint = (h1 && h1.textContent.trim()) || (og && og.getAttribute("content")) || "";
   const picked = pickProduct(candidates, pageUrl, pagePaths, titleHint);
   if (!picked) return fallbackFromDoc(doc, titleHint);
   let title = picked.d.name ? String(picked.d.name) : null;
@@ -540,7 +556,7 @@ function normalizeWebUrl(raw) {
   return q ? out + "?" + q : out;
 }
 
-async function fetchGeneric(url, pickSel) {
+async function fetchGeneric(url) {
   if (typeof DOMParser === "undefined") {
     throw new Error("errNoPricePage");
   }
@@ -551,10 +567,6 @@ async function fetchGeneric(url, pickSel) {
   if (!res.ok) throw new Error("HTTP " + res.status);
   const html = await res.text();
   const doc = new DOMParser().parseFromString(html, "text/html");
-  if (pickSel) {
-    const found = pickedFromDoc(doc, pickSel);
-    if (found) return found;
-  }
   return productFromDoc(doc, url);
 }
 
@@ -566,15 +578,15 @@ function sleep(ms) {
   return new Promise(function (r) { setTimeout(r, ms); });
 }
 
-function fetchViaTab(url, pickSel) {
+function fetchViaTab(url, pickSel, pickExact) {
   const run = tabQueue.then(function () {
-    return tabFetchNow(url, pickSel);
+    return tabFetchNow(url, pickSel, pickExact);
   });
   tabQueue = run.catch(function () {});
   return run;
 }
 
-async function tabFetchNow(url, pickSel) {
+async function tabFetchNow(url, pickSel, pickExact) {
   if (navigator.onLine === false) throw new Error("errNoNetwork");
   const tab = await browser.tabs.create({ url: url, active: false });
   try {
@@ -593,12 +605,14 @@ async function tabFetchNow(url, pickSel) {
       }
       let found = null;
       try {
-        found = await browser.tabs.sendMessage(tab.id, { type: "readPrice", pickSel: pickSel || null });
+        found = await browser.tabs.sendMessage(tab.id, {
+          type: "readPrice", url: url, pickSel: pickSel || null, pickExact: Boolean(pickExact)
+        });
       } catch (e) {
         found = null;
       }
       if (found && found.price != null) {
-        return { price: found.price, currency: found.currency || null, title: null };
+        return { price: found.price, currency: found.currency || null, title: found.title || null };
       }
     }
     throw new Error("errNoPricePage");
@@ -616,16 +630,17 @@ async function tabFetchNow(url, pickSel) {
   }
 }
 
-async function fetchWeb(url, pickSel, needsTab) {
-  if (!needsTab) {
+async function fetchWeb(item) {
+  // The selector was chosen on the rendered page, which may differ from the HTML response.
+  if (!item.pickSel && !item.needsTab) {
     try {
-      const info = await fetchGeneric(url, pickSel);
+      const info = await fetchGeneric(item.url);
       if (info && info.price != null) return info;
     } catch (e) {
       /* network/HTTP/timeout — fall through to tab */
     }
   }
-  const found = await fetchViaTab(url, pickSel);
+  const found = await fetchViaTab(item.url, item.pickSel, item.pickExact);
   if (found) found.viaTab = true;
   return found;
 }
@@ -783,26 +798,13 @@ function priceFromElement(el) {
   return fallback;
 }
 
-function pickedFromDoc(doc, pickSel) {
-  let el = null;
-  try {
-    el = doc.querySelector(pickSel);
-  } catch (e) {
-    return null;
-  }
-  if (!el) return null;
-  const found = priceFromElement(el);
-  if (!found) return null;
-  return { price: found.price, currency: found.currency, title: null };
-}
-
 function fetchInfo(item, settings) {
   if (item.source === "ozon") {
     return fetchOzon(item.pid).catch(function () {
       return fetchViaTab(item.url, null);
     });
   }
-  if (item.source === "web") return fetchWeb(item.url, item.pickSel, item.needsTab);
+  if (item.source === "web") return fetchWeb(item);
   return fetchWb(item.nmId, settings);
 }
 
@@ -923,6 +925,7 @@ function applyPrice(item, settings, info, notes) {
   item.lastPrice = info.price;
   item.history.push({ t: Date.now(), p: info.price });
   if (item.history.length > 500) item.history = item.history.slice(-500);
+  if (!notes) return "changed";
   const dropped = prev != null && info.price < prev;
   const targetHit =
     item.target != null &&
@@ -994,12 +997,18 @@ function mutateItems(fn) {
   return run;
 }
 
-function applyResult(id, settings, info) {
+function samePriceSelection(item, reading) {
+  return (item.pickSel || null) === (reading.pickSel || null) &&
+    Boolean(item.pickExact) === Boolean(reading.pickExact);
+}
+
+function applyResult(id, settings, info, reading) {
   return mutateItems(function (items) {
     const item = items.find(function (x) {
       return x.id === id;
     });
     if (!item) return { res: "gone", notes: [] };
+    if (!samePriceSelection(item, reading)) return { res: "stale", notes: [] };
     const notes = [];
     const res = applyPrice(item, settings, info, notes);
     return { res: res, notes: notes };
@@ -1011,12 +1020,14 @@ function applyResult(id, settings, info) {
   });
 }
 
-function applyError(id, err) {
+function applyError(id, err, reading) {
   return mutateItems(async function (items) {
     const item = items.find(function (x) {
       return x.id === id;
     });
-    if (item) item.lastError = String((err && err.message) || err);
+    if (item && samePriceSelection(item, reading)) {
+      item.lastError = String((err && err.message) || err);
+    }
     return "error";
   });
 }
@@ -1028,17 +1039,19 @@ function queueCheck(item, settings, force) {
   pendingAdd(id);
   const prev = hostQueues.get(host) || Promise.resolve();
   const run = prev.then(async function () {
+    let reading = item;
     try {
       const { items: allItems } = await getAll();
       const fresh = allItems.find(function (x) {
         return x.id === id;
       });
       if (!fresh || (fresh.paused && !force)) return false;
+      reading = fresh;
       const info = await fetchInfo(fresh, settings);
       if (!info || info.price == null) throw new Error("errNoPrice");
-      return (await applyResult(id, settings, info)) === "changed";
+      return (await applyResult(id, settings, info, reading)) === "changed";
     } catch (e) {
-      await applyError(id, e);
+      await applyError(id, e, reading);
       throw e;
     } finally {
       await sleep(HOST_DELAY_MS);
@@ -1124,25 +1137,28 @@ async function addItem(msg) {
         : "https://www.wildberries.ru/catalog/" + pid + "/detail.aspx");
   }
 
-  const { settings } = await getAll();
   let price = msg.priceHint != null ? msg.priceHint : null;
   let title = msg.titleHint || (source === "web" ? url : t("productDefault", pid));
   let currency = msg.currencyHint || null;
   let needsTab = false;
+  const pickSel = source === "web" && msg.pickSel ? String(msg.pickSel) : null;
+  const pickExact = Boolean(pickSel && msg.pickExact);
+  const { settings } = await getAll();
   const draft = {
     source: source,
     url: url,
-    pickSel: msg.pickSel || null,
+    pickSel: pickSel,
+    pickExact: pickExact,
     needsTab: false
   };
   if (source === "ozon") draft.pid = pid;
   if (source === "wb") draft.nmId = pid;
-  const info = await fetchInfo(draft, settings).catch(function () {
+  const info = pickSel && price != null ? null : await fetchInfo(draft, settings).catch(function () {
     return null;
   });
   if (info) {
     if (info.price != null) price = info.price;
-    if (info.title) title = info.title;
+    if (info.title && (source !== "web" || !msg.titleHint)) title = info.title;
     if (info.currency) currency = info.currency;
     if (info.viaTab) needsTab = true;
   }
@@ -1169,12 +1185,22 @@ async function addItem(msg) {
   };
   if (source === "ozon") item.pid = pid;
   if (source === "wb") item.nmId = pid;
-  if (source === "web" && msg.pickSel) item.pickSel = String(msg.pickSel);
+  if (pickSel) item.pickSel = pickSel;
+  if (pickExact) item.pickExact = true;
   if (needsTab) item.needsTab = true;
   return mutateItems(function (items) {
-    if (items.some(function (x) {
+    const existing = items.find(function (x) {
       return x.id === id;
-    })) return { ok: true, existed: true };
+    });
+    if (existing) {
+      if (pickSel) {
+        existing.pickSel = pickSel;
+        existing.pickExact = pickExact;
+        existing.notifiedPrice = null;
+        applyPrice(existing, settings, { price: price, currency: currency }, null);
+      }
+      return { ok: true, existed: true };
+    }
     items.push(item);
     return { ok: true, item: item };
   });
@@ -1233,10 +1259,10 @@ browser.runtime.onMessage.addListener((msg) => {
         const res = await applyResult(msg.id, settings, {
           price: msg.price,
           currency: msg.currency || null
-        }).catch(function () {
+        }, msg).catch(function () {
           return null;
         });
-        return res != null && res !== "gone";
+        return res === "changed" || res === "same";
       })();
     case "updateItem":
       return mutateItems(function (items) {
