@@ -47,3 +47,18 @@
   color: #46a171;
   opacity: 1;
 }
+
+#cennik-widget.cennik-ozon {
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
+  flex-wrap: wrap;
+}
+
+#cennik-widget button.cennik-bank:not(.cennik-done) {
+  background: #e8f4ec;
+  color: #28613a;
+}
+
+#cennik-widget button.cennik-bank:hover:not(:disabled) {
+  background: #d7eddf;
+}

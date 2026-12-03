@@ -27,6 +27,9 @@
 
   "trackBtn": { "message": "Следить" },
   "trackPriceBtn": { "message": "Следить за ценой" },
+  "ozonPriceChoice": { "message": "Отслеживание цены на Ozon" },
+  "ozonRegularPrice": { "message": "Обычная" },
+  "ozonBankPrice": { "message": "С банками" },
   "tracking": { "message": "✓ Отслеживается" },
   "trackDonePopup": { "message": "✓ Следим! Открой попап расширения" },
   "adding": { "message": "Добавляю…" },
@@ -219,6 +222,7 @@
   "errBadLink": { "message": "Не понимаю эту ссылку" },
   "errWbNoPrice": { "message": "Цены нет в ответе WB — возможно, товара нет в наличии" },
   "errOzonNoPrice": { "message": "Не удалось получить цену — открой товар на Ozon и нажми кнопку на странице" },
+  "errOzonBankPrice": { "message": "Цена с банками недоступна" },
   "errWebNoPrice": { "message": "Не удалось получить цену — открой товар и добавь кнопкой или пипеткой" },
   "errTgTokenHttp": { "message": "Токен не принят (HTTP $1)" },
   "errTgToken": { "message": "Токен не принят" },

@@ -65,7 +65,7 @@ function curSymbol(cur) {
 
 function storeName(item) {
   if (item.source === "wb") return "WB";
-  if (item.source === "ozon") return "Ozon";
+  if (item.source === "ozon") return item.ozonPriceMode === "bank" ? "Ozon · " + t("ozonBankPrice") : "Ozon";
   if (item.source === "web") {
     try {
       return new URL(item.url).hostname.replace(/^www\./, "");
@@ -336,7 +336,7 @@ function openDetail(id) {
 
   $("#d-title").textContent = dispName(item);
   $("#d-store").textContent =
-    item.source === "wb" ? "Wildberries" : item.source === "ozon" ? "Ozon" : storeName(item);
+    item.source === "wb" ? "Wildberries" : storeName(item);
   $("#d-added").textContent =
     t("addedOn", new Date(item.added).toLocaleDateString(fmtLocale(), { day: "numeric", month: "short" }));
   $("#d-price").textContent = fmt(item.lastPrice, item.currency);

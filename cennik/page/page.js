@@ -378,6 +378,7 @@ function renderList() {
     sub.textContent =
       (it.paused ? t("pauseTag") : "") +
       storeName(it) +
+      (it.source === "ozon" && it.ozonPriceMode === "bank" ? " · " + t("ozonBankPrice") : "") +
       (it.folder ? " · " + it.folder : "") +
       " · " + relTime(it.lastChecked) +
       (it.lastError ? " · ⚠ " + t("checkFailedShort") : "");
@@ -711,6 +712,7 @@ function renderDetail() {
   $("#d-store").textContent =
     (it.paused ? t("pauseOnPage") : "") +
     storeName(it) +
+    (it.source === "ozon" && it.ozonPriceMode === "bank" ? " · " + t("ozonBankPrice") : "") +
     " · " + t("addedAt", new Date(it.added).toLocaleDateString(fmtLocale())) +
     " · " + t("checkedAt", relTime(it.lastChecked));
   $("#d-price").textContent = it.lastPrice != null ? fmt(it.lastPrice, it.currency) : t("noPriceData");

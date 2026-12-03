@@ -27,6 +27,9 @@
 
   "trackBtn": { "message": "Track" },
   "trackPriceBtn": { "message": "Track price" },
+  "ozonPriceChoice": { "message": "Ozon price tracking" },
+  "ozonRegularPrice": { "message": "Regular" },
+  "ozonBankPrice": { "message": "With partner banks" },
   "tracking": { "message": "✓ Tracking" },
   "trackDonePopup": { "message": "✓ Tracking! Open the extension popup" },
   "adding": { "message": "Adding…" },
@@ -219,6 +222,7 @@
   "errBadLink": { "message": "Unrecognized link" },
   "errWbNoPrice": { "message": "No price in WB response — item may be out of stock" },
   "errOzonNoPrice": { "message": "Could not get price — open the product on Ozon and use the on-page button" },
+  "errOzonBankPrice": { "message": "The partner-bank price is unavailable" },
   "errWebNoPrice": { "message": "Could not get price — open the product and add via button or eyedropper" },
   "errTgTokenHttp": { "message": "Token rejected (HTTP $1)" },
   "errTgToken": { "message": "Token rejected" },

@@ -212,8 +212,12 @@ function ozonApiUrl(pid) {
 
 function parseRubles(v) {
   if (v == null) return null;
-  const digits = String(v).replace(/[^\d]/g, "");
-  return digits ? parseInt(digits, 10) : null;
+  const amount = String(v).trim().match(/^([\d\s]+(?:[.,]\d{1,2})?)\s*(?:₽|руб\.?|RUB)?$/i);
+  return amount ? parseNum(amount[1]) : null;
+}
+
+function ozonPriceMode(item) {
+  return item.ozonPriceMode === "bank" ? "bank" : "regular";
 }
 
 // Ozon: fetch from the browser with user cookies.
@@ -225,7 +229,9 @@ async function fetchOzon(pid) {
   if (!res.ok) throw new Error("Ozon API HTTP " + res.status);
   const data = await res.json();
   const widgets = (data && data.widgetStates) || {};
-  let price = null;
+  let regular = null;
+  let bank = null;
+  let fallback = null;
   let title = null;
   for (const key of Object.keys(widgets)) {
     let w;
@@ -235,12 +241,13 @@ async function fetchOzon(pid) {
       continue;
     }
     if (!w) continue;
-    if (price == null && key.indexOf("webPrice") === 0) {
-      price = parseRubles(w.price) || parseRubles(w.cardPrice);
+    if (key.indexOf("webPrice") === 0) {
+      if (regular == null) regular = parseRubles(w.price);
+      if (bank == null) bank = parseRubles(w.cardPrice);
     }
     if (w.cellTrackingInfo && w.cellTrackingInfo.product) {
       const p = w.cellTrackingInfo.product;
-      if (price == null && p.finalPrice != null) price = parseRubles(p.finalPrice);
+      if (fallback == null) fallback = parseRubles(p.finalPrice);
       if (!title && p.title) title = String(p.title);
     }
     if (!title && key.indexOf("webStickyProducts") === 0 && w.name) {
@@ -250,6 +257,7 @@ async function fetchOzon(pid) {
   if (!title && data && data.seo && data.seo.title) {
     title = String(data.seo.title).split(" купить ")[0];
   }
+  const price = regular ?? (bank == null ? fallback : null);
   return { price: price, title: title };
 }
 
@@ -578,15 +586,15 @@ function sleep(ms) {
   return new Promise(function (r) { setTimeout(r, ms); });
 }
 
-function fetchViaTab(url, pickSel, pickExact) {
+function fetchViaTab(url, priceRequest) {
   const run = tabQueue.then(function () {
-    return tabFetchNow(url, pickSel, pickExact);
+    return tabFetchNow(url, priceRequest);
   });
   tabQueue = run.catch(function () {});
   return run;
 }
 
-async function tabFetchNow(url, pickSel, pickExact) {
+async function tabFetchNow(url, priceRequest) {
   if (navigator.onLine === false) throw new Error("errNoNetwork");
   const tab = await browser.tabs.create({ url: url, active: false });
   try {
@@ -605,9 +613,7 @@ async function tabFetchNow(url, pickSel, pickExact) {
       }
       let found = null;
       try {
-        found = await browser.tabs.sendMessage(tab.id, {
-          type: "readPrice", url: url, pickSel: pickSel || null, pickExact: Boolean(pickExact)
-        });
+        found = await browser.tabs.sendMessage(tab.id, { type: "readPrice", url, ...priceRequest });
       } catch (e) {
         found = null;
       }
@@ -615,7 +621,7 @@ async function tabFetchNow(url, pickSel, pickExact) {
         return { price: found.price, currency: found.currency || null, title: found.title || null };
       }
     }
-    throw new Error("errNoPricePage");
+    throw new Error(priceRequest.ozonPriceMode === "bank" ? "errOzonBankPrice" : "errNoPricePage");
   } finally {
     try {
       await browser.tabs.remove(tab.id);
@@ -640,7 +646,7 @@ async function fetchWeb(item) {
       /* network/HTTP/timeout — fall through to tab */
     }
   }
-  const found = await fetchViaTab(item.url, item.pickSel, item.pickExact);
+  const found = await fetchViaTab(item.url, { pickSel: item.pickSel, pickExact: Boolean(item.pickExact) });
   if (found) found.viaTab = true;
   return found;
 }
@@ -798,11 +804,14 @@ function priceFromElement(el) {
   return fallback;
 }
 
-function fetchInfo(item, settings) {
+async function fetchInfo(item, settings) {
   if (item.source === "ozon") {
-    return fetchOzon(item.pid).catch(function () {
-      return fetchViaTab(item.url, null);
-    });
+    const mode = ozonPriceMode(item);
+    if (mode === "regular") {
+      const info = await fetchOzon(item.pid).catch(function () { return null; });
+      if (info && info.price != null) return info;
+    }
+    return fetchViaTab(item.url, { ozonPriceMode: mode, ozonPid: item.pid });
   }
   if (item.source === "web") return fetchWeb(item);
   return fetchWb(item.nmId, settings);
@@ -999,7 +1008,8 @@ function mutateItems(fn) {
 
 function samePriceSelection(item, reading) {
   return (item.pickSel || null) === (reading.pickSel || null) &&
-    Boolean(item.pickExact) === Boolean(reading.pickExact);
+    Boolean(item.pickExact) === Boolean(reading.pickExact) &&
+    (item.source !== "ozon" || ozonPriceMode(item) === ozonPriceMode(reading));
 }
 
 function applyResult(id, settings, info, reading) {
@@ -1114,6 +1124,18 @@ async function checkOne(id) {
   }
 }
 
+function switchOzonPrice(item, mode, price, settings) {
+  const histories = item.ozonPriceHistories || {};
+  histories[ozonPriceMode(item)] = item.history;
+  item.history = histories[mode] || [];
+  delete histories[mode];
+  item.ozonPriceHistories = histories;
+  item.ozonPriceMode = mode;
+  item.lastPrice = item.history.at(-1)?.p ?? null;
+  item.notifiedPrice = null;
+  applyPrice(item, settings, { price, currency: "RUB" }, null);
+}
+
 async function addItem(msg) {
   const source = msg.source === "ozon" ? "ozon" : msg.source === "web" ? "web" : "wb";
   let pid = null;
@@ -1143,6 +1165,8 @@ async function addItem(msg) {
   let needsTab = false;
   const pickSel = source === "web" && msg.pickSel ? String(msg.pickSel) : null;
   const pickExact = Boolean(pickSel && msg.pickExact);
+  const explicitOzonPrice = source === "ozon" && (msg.ozonPriceMode === "regular" || msg.ozonPriceMode === "bank");
+  const mode = ozonPriceMode(msg);
   const { settings } = await getAll();
   const draft = {
     source: source,
@@ -1151,9 +1175,13 @@ async function addItem(msg) {
     pickExact: pickExact,
     needsTab: false
   };
-  if (source === "ozon") draft.pid = pid;
+  if (source === "ozon") {
+    draft.pid = pid;
+    draft.ozonPriceMode = mode;
+  }
   if (source === "wb") draft.nmId = pid;
-  const info = pickSel && price != null ? null : await fetchInfo(draft, settings).catch(function () {
+  const selectedPrice = price != null && (pickSel || explicitOzonPrice);
+  const info = selectedPrice ? null : await fetchInfo(draft, settings).catch(function () {
     return null;
   });
   if (info) {
@@ -1165,7 +1193,7 @@ async function addItem(msg) {
   if (price == null) {
     const errors = {
       wb: t("errWbNoPrice"),
-      ozon: t("errOzonNoPrice"),
+      ozon: t(mode === "bank" ? "errOzonBankPrice" : "errOzonNoPrice"),
       web: t("errWebNoPrice")
     };
     return { ok: false, error: errors[source] };
@@ -1183,7 +1211,10 @@ async function addItem(msg) {
     lastPrice: price,
     history: [{ t: Date.now(), p: price }]
   };
-  if (source === "ozon") item.pid = pid;
+  if (source === "ozon") {
+    item.pid = pid;
+    item.ozonPriceMode = mode;
+  }
   if (source === "wb") item.nmId = pid;
   if (pickSel) item.pickSel = pickSel;
   if (pickExact) item.pickExact = true;
@@ -1199,7 +1230,10 @@ async function addItem(msg) {
         existing.notifiedPrice = null;
         applyPrice(existing, settings, { price: price, currency: currency }, null);
       }
-      return { ok: true, existed: true };
+      if (explicitOzonPrice && ozonPriceMode(existing) !== mode) {
+        switchOzonPrice(existing, mode, price, settings);
+      }
+      return { ok: true, existed: true, item: existing };
     }
     items.push(item);
     return { ok: true, item: item };
